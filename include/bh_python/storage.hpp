@@ -12,6 +12,7 @@
 #include <bh_python/accumulators/weighted_sum.hpp>
 #include <bh_python/multi_cell.hpp>
 
+#include <boost/histogram/accumulators/collector.hpp>
 #include <boost/histogram/accumulators/count.hpp>
 #include <boost/histogram/storage_adaptor.hpp>
 #include <boost/histogram/unlimited_storage.hpp>
@@ -24,6 +25,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace storage {
 
@@ -49,6 +51,7 @@ using int64_sparse         = sparse_storage<int64_t>;
 using weight_sparse        = sparse_storage<accumulators::weighted_sum<double>>;
 using mean_sparse          = sparse_storage<accumulators::mean<double>>;
 using weighted_mean_sparse = sparse_storage<accumulators::weighted_mean<double>>;
+using collector = bh::dense_storage<bh::accumulators::collector<std::vector<double>>>;
 
 // Scalar type a sparse cell is made of: the cell itself, or double for the
 // accumulators (which are plain structs of doubles).
@@ -124,6 +127,11 @@ inline const char* name<mean_sparse>() {
 template <>
 inline const char* name<weighted_mean_sparse>() {
     return "weighted_mean_sparse";
+}
+
+template <>
+inline const char* name<collector>() {
+    return "collector";
 }
 
 } // namespace storage
@@ -342,6 +350,50 @@ void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
         T cell;
         std::memcpy(static_cast<void*>(&cell), vp, sizeof(T));
         map.emplace(static_cast<std::size_t>(kp[i]), cell);
+    }
+}
+
+// The collector storage holds a variable-length std::vector<double> per bin, so it
+// cannot be viewed as a flat numpy array like the other accumulators. We serialize it
+// as a numpy array of per-bin counts plus a single numpy array of all values
+// concatenated (the same offsets+content layout a future Awkward conversion would use).
+template <class Archive>
+void save(Archive& ar, const storage::collector& s, unsigned /* version */) {
+    const auto n = s.size();
+    py::array_t<std::int64_t> counts(static_cast<py::ssize_t>(n));
+    auto* count_ptr   = counts.mutable_data();
+    std::size_t total = 0;
+    for(std::size_t i = 0; i < n; ++i) {
+        const auto c = s[i].size();
+        count_ptr[i] = static_cast<std::int64_t>(c);
+        total += c;
+    }
+    py::array_t<double> values(static_cast<py::ssize_t>(total));
+    auto* value_ptr = values.mutable_data();
+    for(std::size_t i = 0; i < n; ++i) {
+        const auto& cell = s[i];
+        std::copy(cell.data(), cell.data() + cell.size(), value_ptr);
+        value_ptr += cell.size();
+    }
+    ar << counts;
+    ar << values;
+}
+
+template <class Archive>
+void load(Archive& ar, storage::collector& s, unsigned /* version */) {
+    py::array_t<std::int64_t> counts;
+    py::array_t<double> values;
+    ar >> counts;
+    ar >> values;
+    const auto n = static_cast<std::size_t>(counts.size());
+    s.resize(n);
+    const auto* count_ptr = counts.data();
+    const auto* value_ptr = values.data();
+    using collector_t     = bh::accumulators::collector<std::vector<double>>;
+    for(std::size_t i = 0; i < n; ++i) {
+        const auto c = static_cast<std::size_t>(count_ptr[i]);
+        s[i]         = collector_t(value_ptr, value_ptr + c);
+        value_ptr += c;
     }
 }
 

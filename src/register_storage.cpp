@@ -65,4 +65,9 @@ void register_storages(py::module& storage) {
         storage,
         "weighted_mean_sparse",
         "Sparse storage which tracks means of weighted samples in each cell");
+
+    register_storage<storage::collector>(
+        storage,
+        "collector",
+        "Dense storage that collects all original sample values in each bin");
 }

@@ -86,4 +86,10 @@ void register_histograms(py::module& hist) {
         "any_weighted_mean_sparse",
         "N-dimensional histogram for weighted and sampled data using sparse storage "
         "with any axis types.");
+
+    register_histogram<storage::collector>(
+        hist,
+        "any_collector",
+        "N-dimensional histogram that collects the original sample values in each bin "
+        "with any axis types.");
 }
