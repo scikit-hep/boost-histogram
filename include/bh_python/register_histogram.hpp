@@ -112,7 +112,7 @@ void def_inplace_op(py::class_<H, Extra...>&, std::false_type, const char*, Op) 
 /// itself for the reference counting a copy or compare needs.
 template <class H, class... Extra>
 void def_buffer_ops(py::class_<H, Extra...>& hist) {
-    def_eq<py::gil_scoped_release>(hist);
+    def_eq<py::gil_scoped_release>(hist, histogram_equal_fn{});
 
     hist.def("reset",
              [](H& self) {
@@ -261,12 +261,13 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
 
         .def("__repr__", &shift_to_string<histogram_t>)
 
+        // histogram_sum/histogram_empty dispatch to filled-cells-only versions
+        // for sparse storage; the bh::algorithm versions are O(dense size).
         .def(
             "sum",
             [](const histogram_t& self, bool flow) {
                 const py::gil_scoped_release release;
-                return bh::algorithm::sum(
-                    self, flow ? bh::coverage::all : bh::coverage::inner);
+                return histogram_sum(self, flow);
             },
             "flow"_a = false)
 
@@ -274,8 +275,7 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
             "empty",
             [](const histogram_t& self, bool flow) {
                 const py::gil_scoped_release release;
-                return bh::algorithm::empty(
-                    self, flow ? bh::coverage::all : bh::coverage::inner);
+                return histogram_empty(self, flow);
             },
             "flow"_a = false)
 

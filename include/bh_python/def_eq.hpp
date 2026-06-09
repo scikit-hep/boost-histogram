@@ -10,15 +10,23 @@
 /// Compare with the GIL held (the default for def_eq)
 struct keep_gil {};
 
+/// Compare with operator== (the default for def_eq)
+struct op_equal {
+    template <class A>
+    bool operator()(const A& a, const A& b) const {
+        return a == b;
+    }
+};
+
 /// Add __eq__ and __ne__ to a py::class_, comparing against another Python
-/// object via A::operator==. Objects that cannot be cast to A compare
+/// object via Eq (A::operator== by default). Objects that cannot be cast to A compare
 /// unequal rather than raising. Only operator== is required on A.
 ///
 /// Pass py::gil_scoped_release as Gil to compare without the GIL, for a type
 /// whose operator== is safe that way (a histogram: its axes reacquire the
 /// GIL themselves for the metadata compare).
-template <class Gil = keep_gil, class A, class... Extra>
-py::class_<A, Extra...>& def_eq(py::class_<A, Extra...>& cls) {
+template <class Gil = keep_gil, class A, class... Extra, class Eq = op_equal>
+py::class_<A, Extra...>& def_eq(py::class_<A, Extra...>& cls, Eq = {}) {
     return cls
         .def("__eq__",
              [](const A& self, const py::object& other) {
@@ -26,7 +34,7 @@ py::class_<A, Extra...>& def_eq(py::class_<A, Extra...>& cls) {
                      const A& other_ref = py::cast<const A&>(other);
                      const Gil gil;
                      (void)gil;
-                     return self == other_ref;
+                     return Eq{}(self, other_ref);
                  } catch(const py::cast_error&) {
                      return false;
                  }
@@ -36,7 +44,7 @@ py::class_<A, Extra...>& def_eq(py::class_<A, Extra...>& cls) {
                 const A& other_ref = py::cast<const A&>(other);
                 const Gil gil;
                 (void)gil;
-                return !(self == other_ref);
+                return !Eq{}(self, other_ref);
             } catch(const py::cast_error&) {
                 return true;
             }
