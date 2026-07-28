@@ -100,8 +100,10 @@ Stays sparse (or returns a scalar) -- delegates to the C++ storage:
   (``h[10:60:sum]``), and projection (``h.project(0)``).
 * ``.sum()``, ``.empty()``, and ``==`` comparison -- these iterate only the
   filled cells, never the dense grid.
-* Adding two histograms (``h1 + h2``) and scalar ``*`` / ``/`` (which only
-  scale the filled cells, so ``0`` stays ``0``).
+* Adding and subtracting two histograms (``h1 + h2``, ``h1 - h2``) -- only the
+  filled cells are merged, and differing growable axes are merged like they are
+  for dense storage. Scalar ``*`` / ``/`` scale only the filled cells, so ``0``
+  stays ``0``.
 * ``copy``/``deepcopy``, pickling, and UHI serialization.
 
 Densifies into a fresh array (works, but allocates the full dense shape):
@@ -115,6 +117,8 @@ Unsupported -- raises ``TypeError``:
 * ``h.view()`` and ``np.asarray(h)`` -- there is no contiguous buffer to view.
 * Writes: ``h[...] = value`` (filling with ``h.fill(...)`` is the only write path).
 * Scalar ``+`` / ``-`` -- these would add to *every* cell, filling the grid.
+* Cell-wise ``*`` / ``/`` between two histograms -- division would fill every
+  cell (``0 / 0`` is NaN), so both are refused.
 * Fancy indexing that gathers through a dense view: mixed integer + slice
   (``h[2, :]``), categorical list picks (``h[:, [0, 2]]``), and NumPy array
   indexing (``h[np.array([...])]``).

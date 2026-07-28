@@ -15,8 +15,12 @@
 #include <bh_python/storage.hpp>
 
 #include <boost/histogram/algorithm/empty.hpp>
+#include <boost/histogram/algorithm/project.hpp>
+#include <boost/histogram/algorithm/reduce.hpp>
 #include <boost/histogram/algorithm/sum.hpp>
 #include <boost/histogram/detail/axes.hpp>
+#include <boost/histogram/detail/index_translator.hpp>
+#include <boost/histogram/detail/static_if.hpp>
 #include <boost/histogram/histogram.hpp>
 #include <boost/histogram/unsafe_access.hpp>
 
@@ -368,6 +372,310 @@ bool histogram_equal(const bh::histogram<A, storage::sparse_storage<T>>& a,
     return std::all_of(mb.begin(), mb.end(), [&ma](const auto& kv) {
         return kv.second == T{} || ma.find(kv.first) != ma.end();
     });
+}
+
+namespace detail {
+
+/// Merge ``scale * rhs`` into ``lhs``, touching only rhs's filled cells and
+/// erasing cells that cancel to zero so repeated ops don't grow the map.
+template <class T>
+void add_scaled_map(std::unordered_map<std::size_t, T>& lhs,
+                    const std::unordered_map<std::size_t, T>& rhs,
+                    T scale) {
+    for(const auto& kv : rhs) {
+        if(kv.second == T{})
+            continue;
+        const auto it = lhs.find(kv.first);
+        if(it == lhs.end()) {
+            lhs.emplace(kv.first, scale * kv.second);
+        } else {
+            it->second += scale * kv.second;
+            if(it->second == T{})
+                lhs.erase(it);
+        }
+    }
+}
+
+/// Unravel a flat sparse key into boost's signed per-axis indices (underflow at
+/// -1, overflow at size), the index space bh::histogram::at() expects.
+inline void unravel_signed(std::size_t lin,
+                           const std::vector<axis_layout>& layout,
+                           std::vector<bh::axis::index_type>& out) {
+    for(std::size_t ax = 0; ax < layout.size(); ++ax) {
+        const auto& info = layout[ax];
+        out[ax]          = static_cast<bh::axis::index_type>(lin % info.extent)
+                           - static_cast<bh::axis::index_type>(info.underflow);
+        lin /= info.extent;
+    }
+}
+
+/// Add src's filled cells into dst, translating indices between the (merged)
+/// axes like bh::histogram::operator+= does for the whole grid.
+template <class Hist, class Axes, class T>
+void add_translated_cells(Hist& dst, const Axes& dst_axes, const Hist& src) {
+    using map_type    = std::unordered_map<std::size_t, T>;
+    const auto& saxes = bh::unsafe_access::axes(src);
+    const auto& smap  = static_cast<const map_type&>(bh::unsafe_access::storage(src));
+    const auto tr     = bh::detail::make_index_translator(dst_axes, saxes);
+    const auto layout = make_axis_layout(saxes);
+
+    std::vector<bh::axis::index_type> idx(layout.size());
+    for(const auto& kv : smap) {
+        if(kv.second == T{})
+            continue;
+        unravel_signed(kv.first, layout, idx);
+        dst.at(tr(idx)) += kv.second;
+    }
+}
+
+} // namespace detail
+
+template <class A, class S>
+void histogram_iadd(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
+    lhs += rhs;
+}
+
+template <class A, class S>
+void histogram_isub(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
+    lhs -= rhs;
+}
+
+/// Sparse in-place add. The boost operator walks every logical cell and its
+/// map reference inserts explicit zeros, densifying the hash map — merge the
+/// filled cells instead. Differing growing axes are merged like boost does,
+/// but translating only the filled cells.
+template <class A, class T>
+void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
+                    const bh::histogram<A, storage::sparse_storage<T>>& rhs) {
+    using map_type    = std::unordered_map<std::size_t, T>;
+    const auto& laxes = bh::unsafe_access::axes(lhs);
+    const auto& raxes = bh::unsafe_access::axes(rhs);
+    const auto& rmap  = static_cast<const map_type&>(bh::unsafe_access::storage(rhs));
+
+    if(bh::detail::axes_equal(laxes, raxes)) {
+        auto& lmap = static_cast<map_type&>(bh::unsafe_access::storage(lhs));
+        detail::add_scaled_map(lmap, rmap, T{1});
+        return;
+    }
+
+    if(lhs.rank() != rhs.rank())
+        throw std::invalid_argument("axes have different length");
+
+    using hist_t = bh::histogram<A, storage::sparse_storage<T>>;
+    auto merged
+        = hist_t(bh::detail::axes_transform(laxes, raxes, bh::detail::axis_merger{}),
+                 storage::sparse_storage<T>());
+    const auto& maxes = bh::unsafe_access::axes(merged);
+    detail::add_translated_cells<hist_t, A, T>(merged, maxes, lhs);
+    detail::add_translated_cells<hist_t, A, T>(merged, maxes, rhs);
+    lhs = std::move(merged);
+}
+
+/// Sparse in-place subtract (axes must match, like the boost operator).
+template <class A, class T>
+void histogram_isub(bh::histogram<A, storage::sparse_storage<T>>& lhs,
+                    const bh::histogram<A, storage::sparse_storage<T>>& rhs) {
+    if(!bh::detail::axes_equal(bh::unsafe_access::axes(lhs),
+                               bh::unsafe_access::axes(rhs)))
+        throw std::invalid_argument("axes of histograms differ");
+
+    using map_type   = std::unordered_map<std::size_t, T>;
+    auto& lmap       = static_cast<map_type&>(bh::unsafe_access::storage(lhs));
+    const auto& rmap = static_cast<const map_type&>(bh::unsafe_access::storage(rhs));
+    detail::add_scaled_map(lmap, rmap, T{-1});
+}
+
+template <class A, class S>
+auto histogram_reduce(const bh::histogram<A, S>& h,
+                      const std::vector<bh::algorithm::reduce_command>& options) {
+    return bh::algorithm::reduce(h, options);
+}
+
+/// Sparse reduce: the same command normalization and axis construction as
+/// bh::algorithm::reduce (the axes lambda is copied from it verbatim), but the
+/// cell loop transforms only the filled cells instead of iterating the grid.
+template <class A, class T>
+auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
+                      const std::vector<bh::algorithm::reduce_command>& options) {
+    using bh::axis::index_type;
+
+    const auto& old_axes = bh::unsafe_access::axes(h);
+    auto opts
+        = bh::detail::make_stack_buffer(old_axes, bh::algorithm::reduce_command{});
+    bh::detail::normalize_reduce_commands(opts, options);
+
+    auto axes = bh::detail::axes_transform(
+        old_axes, [&opts](std::size_t iaxis, const auto& a_in) {
+            using Ax     = std::decay_t<decltype(a_in)>;
+            using AO     = bh::axis::traits::get_options<Ax>;
+            auto& o      = opts[iaxis];
+            o.is_ordered = bh::axis::traits::ordered(a_in);
+            if(o.merge > 0) { // option is set?
+                o.use_underflow_bin = AO::test(bh::axis::option::underflow);
+                o.use_overflow_bin  = AO::test(bh::axis::option::overflow);
+                return bh::detail::static_if_c<
+                    bh::axis::traits::is_reducible<Ax>::value>(
+                    [&o](const auto& a_in) {
+                        if(o.range == bh::algorithm::reduce_command::range_t::none) {
+                            // no range restriction, pure rebin
+                            o.begin.index = 0;
+                            o.end.index   = a_in.size();
+                        } else {
+                            // range restriction, convert values to indices as needed
+                            if(o.range
+                               == bh::algorithm::reduce_command::range_t::values) {
+                                const auto end_value = o.end.value;
+                                o.begin.index
+                                    = bh::axis::traits::index(a_in, o.begin.value);
+                                o.end.index
+                                    = bh::axis::traits::index(a_in, o.end.value);
+                                // end = index + 1, unless end_value equal to upper
+                                // bin edge
+                                if(bh::axis::traits::value_as<double>(a_in, o.end.index)
+                                   != end_value)
+                                    ++o.end.index;
+                            }
+
+                            // crop flow bins if index range does not include them
+                            if(o.crop) {
+                                o.use_underflow_bin &= o.begin.index < 0;
+                                o.use_overflow_bin &= o.end.index > a_in.size();
+                            }
+
+                            // now limit [begin, end] to [0, size()]
+                            if(o.begin.index < 0)
+                                o.begin.index = 0;
+                            if(o.end.index > a_in.size())
+                                o.end.index = a_in.size();
+                        }
+                        // shorten the index range to a multiple of o.merge;
+                        // example [1, 4] with merge = 2 is reduced to [1, 3]
+                        o.end.index -= (o.end.index - o.begin.index)
+                                       % static_cast<index_type>(o.merge);
+                        using Ax2 = std::decay_t<decltype(a_in)>;
+                        return Ax2(a_in, o.begin.index, o.end.index, o.merge);
+                    },
+                    [iaxis](const auto& a_in) {
+                        return BOOST_THROW_EXCEPTION(
+                                   std::invalid_argument("axis " + std::to_string(iaxis)
+                                                         + " is not reducible")),
+                               a_in;
+                    },
+                    a_in);
+            } else {
+                // command was not set for this axis; fill noop values and copy
+                // original axis
+                o.use_underflow_bin = AO::test(bh::axis::option::underflow);
+                o.use_overflow_bin  = AO::test(bh::axis::option::overflow);
+                o.merge             = 1;
+                o.begin.index       = 0;
+                o.end.index         = a_in.size();
+                return a_in;
+            }
+        });
+
+    auto result = bh::histogram<A, storage::sparse_storage<T>>(
+        std::move(axes), storage::sparse_storage<T>());
+
+    using map_type    = std::unordered_map<std::size_t, T>;
+    const auto& map   = static_cast<const map_type&>(bh::unsafe_access::storage(h));
+    const auto layout = detail::make_axis_layout(old_axes);
+    const auto rank   = layout.size();
+
+    // Per-cell index transform copied from the bh::algorithm::reduce loop, with
+    // the source index j unraveled from the flat key instead of indexed().
+    std::vector<index_type> idx(rank);
+    for(const auto& kv : map) {
+        if(kv.second == T{})
+            continue;
+        std::size_t lin = kv.first;
+        bool skip       = false;
+        auto o          = opts.begin();
+        for(std::size_t ax = 0; ax < rank; ++ax, ++o) {
+            const auto& info   = layout[ax];
+            const index_type j = static_cast<index_type>(lin % info.extent)
+                                 - static_cast<index_type>(info.underflow);
+            lin /= info.extent;
+
+            index_type i = j - o->begin.index;
+            if(o->is_ordered && i <= -1) {
+                i = -1;
+                if(!o->use_underflow_bin)
+                    skip = true;
+            } else {
+                if(i >= 0)
+                    i /= static_cast<index_type>(o->merge);
+                else
+                    i = o->end.index;
+                const auto reduced_axis_end = (o->end.index - o->begin.index)
+                                              / static_cast<index_type>(o->merge);
+                if(i >= reduced_axis_end) {
+                    i = reduced_axis_end;
+                    if(!o->use_overflow_bin)
+                        skip = true;
+                }
+            }
+            idx[ax] = i;
+        }
+        if(!skip)
+            result.at(idx) += kv.second;
+    }
+
+    return result;
+}
+
+template <class A, class S>
+auto histogram_project(const bh::histogram<A, S>& h, const std::vector<unsigned>& c) {
+    return bh::algorithm::project(h, c);
+}
+
+/// Sparse project: same validation and axes as bh::algorithm::project, but sum
+/// only the filled cells into the target map (keyed directly in the target's
+/// flat flow-layout, so no signed-index round trip is needed).
+template <class A, class T>
+auto histogram_project(const bh::histogram<A, storage::sparse_storage<T>>& h,
+                       const std::vector<unsigned>& c) {
+    const auto& old_axes = bh::unsafe_access::axes(h);
+    auto axes            = bh::detail::make_empty_dynamic_axes(old_axes);
+    axes.reserve(c.size());
+    auto seen = bh::detail::make_stack_buffer(old_axes, false);
+    for(const auto d : c) {
+        if(static_cast<unsigned>(d) >= h.rank())
+            throw std::invalid_argument("invalid axis index");
+        if(seen[d])
+            throw std::invalid_argument("indices are not unique");
+        seen[d] = true;
+        axes.emplace_back(bh::detail::axis_get(old_axes, d));
+    }
+
+    auto result = bh::histogram<A, storage::sparse_storage<T>>(
+        std::move(axes), storage::sparse_storage<T>());
+
+    using map_type    = std::unordered_map<std::size_t, T>;
+    const auto& map   = static_cast<const map_type&>(bh::unsafe_access::storage(h));
+    auto& out_map     = static_cast<map_type&>(bh::unsafe_access::storage(result));
+    const auto layout = detail::make_axis_layout(old_axes);
+    const auto rank   = layout.size();
+
+    std::vector<std::size_t> iflow(rank);
+    for(const auto& kv : map) {
+        if(kv.second == T{})
+            continue;
+        std::size_t lin = kv.first;
+        for(std::size_t ax = 0; ax < rank; ++ax) {
+            iflow[ax] = lin % layout[ax].extent;
+            lin /= layout[ax].extent;
+        }
+        std::size_t out    = 0;
+        std::size_t stride = 1;
+        for(const auto d : c) {
+            out += iflow[d] * stride;
+            stride *= layout[d].extent;
+        }
+        out_map[out] += kv.second;
+    }
+
+    return result;
 }
 
 struct histogram_equal_fn {

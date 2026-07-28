@@ -12,6 +12,7 @@ import pytest
 from numpy.testing import assert_array_equal
 
 import boost_histogram as bh
+from boost_histogram import _core
 from boost_histogram.serialization import from_uhi, to_uhi
 
 
@@ -152,6 +153,23 @@ def test_huge_axis_ops_iterate_filled_cells_only():
     assert not h.empty()
     assert h == h.copy()
     assert h != bh.Histogram(*axes, storage=bh.storage.DoubleSparse())
+
+    # Add, slice, project, and integrate must also skip the dense grid; any
+    # O(extent) walk over 10**15 cells would hang here.
+    total = h + h.copy()
+    assert total.sum(flow=True) == 6.0
+    assert stored_cells(total) == 2
+
+    sliced = h[40_000:60_000, :, :]
+    assert sliced.sum(flow=True) == 3.0
+    assert stored_cells(sliced) == 2
+
+    projected = h.project(0)
+    assert projected.sum(flow=True) == 3.0
+    assert stored_cells(projected) == 2
+
+    integrated = h[::sum, :, :]
+    assert integrated.sum(flow=True) == 3.0
 
 
 def test_sum_and_empty_match_dense():
@@ -368,6 +386,122 @@ def test_reduce_indexing_stays_sparse(make_index):
     result = h[make_index()]
     if isinstance(result, bh.Histogram):
         assert result.storage_type is bh.storage.DoubleSparse
+
+
+def stored_cells(h):
+    """Entries physically present in the hash map (explicit zeros included)."""
+    return len(h.to_coo(flow=True)[1])
+
+
+# ~1M logical cells with flow: a densified result or dense-grid walk shows up
+# immediately as a huge stored-cell count.
+def _wide_axes():
+    return (
+        bh.axis.Regular(100, 0, 100),
+        bh.axis.IntCategory(range(100)),
+        bh.axis.IntCategory(range(100)),
+    )
+
+
+def _wide_pair(n=50, seed=0):
+    """The same random fills in a (sparse, dense) histogram pair."""
+    rng = np.random.default_rng(seed)
+    args = (
+        rng.uniform(-1, 101, n),  # includes flow hits on axis 0
+        rng.integers(0, 100, n),
+        rng.integers(0, 100, n),
+    )
+    sparse = bh.Histogram(*_wide_axes(), storage=bh.storage.DoubleSparse())
+    dense = bh.Histogram(*_wide_axes(), storage=bh.storage.Double())
+    sparse.fill(*args)
+    dense.fill(*args)
+    return sparse, dense
+
+
+def test_add_keeps_map_sparse():
+    s1, d1 = _wide_pair(seed=1)
+    s2, d2 = _wide_pair(seed=2)
+
+    s = s1 + s2
+    d = d1 + d2
+    assert s.storage_type is bh.storage.DoubleSparse
+    assert stored_cells(s) <= 100
+    assert_array_equal(s.values(flow=True), d.values(flow=True))
+
+
+def test_subtract_keeps_map_sparse():
+    s1, d1 = _wide_pair(seed=1)
+    s2, d2 = _wide_pair(seed=2)
+
+    s = s1 - s2
+    d = d1 - d2
+    assert stored_cells(s) <= 100
+    assert_array_equal(s.values(flow=True), d.values(flow=True))
+
+    # Exact cancellation must not leave the map full of explicit zeros.
+    cancelled = s1 - s1.copy()
+    assert stored_cells(cancelled) == 0
+
+
+def test_add_merges_growable_category_axes():
+    def new(storage):
+        return bh.Histogram(
+            bh.axis.Regular(4, 0, 4),
+            bh.axis.StrCategory([], growth=True),
+            storage=storage,
+        )
+
+    fills1 = ([0.5, 1.5, 1.5], ["a", "b", "b"])
+    fills2 = ([1.5, 2.5], ["b", "c"])
+
+    s1, s2 = new(bh.storage.DoubleSparse()), new(bh.storage.DoubleSparse())
+    d1, d2 = new(bh.storage.Double()), new(bh.storage.Double())
+    s1.fill(*fills1), d1.fill(*fills1)
+    s2.fill(*fills2), d2.fill(*fills2)
+
+    s = s1 + s2
+    d = d1 + d2
+    assert list(s.axes[1]) == list(d.axes[1])
+    assert_array_equal(s.values(flow=True), d.values(flow=True))
+    assert stored_cells(s) <= 5
+
+
+@pytest.mark.parametrize("op", ["imul", "itruediv"])
+def test_hist_mul_div_refused_for_sparse(op):
+    """Cell-wise * and / between histograms would walk (and for /, fill with
+    NaN) every logical cell, so sparse storage refuses them."""
+    s1, _ = _wide_pair(seed=1)
+    s2, _ = _wide_pair(seed=2)
+    with pytest.raises(TypeError, match="does not support"):
+        getattr(operator, op)(s1, s2)
+
+
+@pytest.mark.parametrize(
+    ("index_fn", "max_stored"),
+    [
+        pytest.param(lambda h: h[10:60, :, :], 50, id="slice"),
+        pytest.param(lambda h: h[:: bh.rebin(2), :, :], 50, id="rebin"),
+        pytest.param(lambda h: h[10 : 60 : bh.rebin(3), :, :], 50, id="slice-rebin"),
+        pytest.param(lambda h: h[10:60:sum, :, :], 50, id="integrate"),
+        pytest.param(lambda h: h.project(0), 50, id="project-1d"),
+        pytest.param(lambda h: h.project(0, 2), 50, id="project-2d"),
+    ],
+)
+def test_reduce_project_keep_map_sparse(index_fn, max_stored):
+    s, d = _wide_pair()
+    rs, rd = index_fn(s), index_fn(d)
+    assert rs.storage_type is bh.storage.DoubleSparse
+    assert stored_cells(rs) <= max_stored
+    assert_array_equal(rs.values(flow=True), rd.values(flow=True))
+
+
+def test_crop_reduce_matches_dense():
+    s, d = _wide_pair()
+    cmd = _core.algorithm.slice_and_rebin(0, 10, 60, 2, _core.algorithm.slice_mode.crop)
+    rs = bh.Histogram(s._hist.reduce(cmd))
+    rd = bh.Histogram(d._hist.reduce(cmd))
+    assert stored_cells(rs) <= 50
+    assert_array_equal(rs.values(flow=True), rd.values(flow=True))
 
 
 def test_matches_dense_values():
