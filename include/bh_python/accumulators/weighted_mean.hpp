@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <bh_python/accumulators/combined_mean.hpp>
 #include <boost/core/nvp.hpp>
 #include <boost/histogram/weight.hpp>
 
@@ -65,8 +66,11 @@ struct weighted_mean {
     }
 
     weighted_mean& operator+=(const weighted_mean& rhs) {
-        if(rhs.sum_of_weights == 0)
+        // Opposite weights can cancel while their squared weights still add.
+        if(rhs.sum_of_weights == 0 && rhs.sum_of_weights_squared == 0)
             return *this;
+        if(sum_of_weights == 0 && sum_of_weights_squared == 0)
+            return *this = rhs;
 
         const auto mu1 = value;
         const auto mu2 = rhs.value;
@@ -76,7 +80,7 @@ struct weighted_mean {
         sum_of_weights += rhs.sum_of_weights;
         sum_of_weights_squared += rhs.sum_of_weights_squared;
 
-        value = (n1 * mu1 + n2 * mu2) / sum_of_weights;
+        value = detail::combined_mean(n1, mu1, n2, mu2, sum_of_weights);
 
         _sum_of_weighted_deltas_squared += rhs._sum_of_weighted_deltas_squared;
         _sum_of_weighted_deltas_squared
