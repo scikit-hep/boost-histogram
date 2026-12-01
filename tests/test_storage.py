@@ -309,6 +309,31 @@ def test_empty_axis_histogram(storage):
     assert h2d.sum(flow=True) == h2d.storage_type.accumulator()
 
 
+@pytest.mark.parametrize(
+    ("storage", "weight"),
+    [(bh.storage.Mean(), None), (bh.storage.WeightedMean(), [1, 1, 2])],
+)
+def test_non_uniform_rebin_profile(storage, weight):
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=storage)
+    expected = bh.Histogram(bh.axis.Variable([0, 2, 4, 5]), storage=storage)
+    for hist in (h, expected):
+        hist.fill([0.5, 0.5, 1.5], sample=[1, 3, 8], weight=weight)
+        # Two populated bins with equal means and a singleton bin with zero variance.
+        hist.fill([2.5, 3.5] * 10, sample=[1e307] * 20)
+        hist.fill([4.5] * 3, sample=[0.1] * 3)
+    assert h[bh.rebin(groups=[2, 2, 1])] == expected
+
+
+def test_rebin_cancelled_weights():
+    h = bh.Histogram(bh.axis.Integer(0, 4), storage=bh.storage.WeightedMean())
+    h.fill([0, 0, 2, 3, 3], sample=[1, 2, 1, 2, 3], weight=[1, -1, 2, 1, -1])
+
+    grouped = h[bh.rebin(groups=[2, 2])]
+    assert grouped[0] == h[0]
+    assert grouped[1].sum_of_weights == 2
+    assert grouped[1].sum_of_weights_squared == 6
+
+
 # Issue #971
 def test_non_uniform_rebin_with_weights():
     # 1D
