@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <bh_python/accumulators/combined_mean.hpp>
 #include <boost/core/nvp.hpp>
 #include <boost/histogram/weight.hpp>
 
@@ -63,6 +64,8 @@ struct mean {
     mean& operator+=(const mean& rhs) noexcept {
         if(rhs.count == 0)
             return *this;
+        if(*this == mean{})
+            return *this = rhs;
 
         const auto mu1 = value;
         const auto mu2 = rhs.value;
@@ -70,7 +73,7 @@ struct mean {
         const auto n2  = rhs.count;
 
         count += rhs.count;
-        value = (n1 * mu1 + n2 * mu2) / count;
+        value = detail::combined_mean(n1, mu1, n2, mu2, count);
         _sum_of_deltas_squared += rhs._sum_of_deltas_squared;
         _sum_of_deltas_squared
             += n1 * (value - mu1) * (value - mu1) + n2 * (value - mu2) * (value - mu2);

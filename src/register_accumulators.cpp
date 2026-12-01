@@ -44,6 +44,22 @@ decltype(auto) make_mean_call() {
 }
 
 template <class T>
+void register_merge(py::module& mod) {
+    using array = py::array_t<T, py::array::c_style>;
+    mod.def("_merge", [](const array& lhs, const array& rhs) {
+        const auto shape = lhs.request().shape;
+        if(shape != rhs.request().shape)
+            throw py::value_error("Accumulator arrays must have the same shape");
+        py::array_t<T> result(shape);
+        for(py::ssize_t i = 0; i < lhs.size(); ++i) {
+            result.mutable_data()[i] = lhs.data()[i];
+            result.mutable_data()[i] += rhs.data()[i];
+        }
+        return result;
+    });
+}
+
+template <class T>
 decltype(auto) make_buffer() {
     return [](T& self) -> py::buffer_info {
         return py::buffer_info(
@@ -342,4 +358,8 @@ void register_accumulators(py::module& accumulators) {
              })
 
         ;
+
+    register_merge<weighted_sum>(accumulators);
+    register_merge<mean>(accumulators);
+    register_merge<weighted_mean>(accumulators);
 }
