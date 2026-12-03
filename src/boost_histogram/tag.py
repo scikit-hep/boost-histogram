@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import operator
 from builtins import sum
 from collections.abc import Sequence
@@ -110,6 +111,16 @@ class at:
         return self.value
 
 
+def _matches_rebin_endpoint(value: float, edges: np.typing.NDArray[np.float64]) -> bool:
+    endpoint = float(edges[0])
+    if value == endpoint:
+        return True
+    if len(edges) < 2 or math.nextafter(endpoint, value) != value:
+        return False
+    # Even one floating-point step can reach the next bin on a narrow axis.
+    return abs(float(value) - endpoint) < abs(float(edges[1]) - endpoint) / 2
+
+
 class rebin:
     __slots__ = (
         "axis",
@@ -200,23 +211,28 @@ class rebin:
                 newedges = self.axis.edges
 
             if newedges is not None and hasattr(axis, "edges"):
-                if newedges[0] != axis.edges[0]:
+                oldedges = axis.edges
+                if not _matches_rebin_endpoint(newedges[0], oldedges):
                     msg = "Edges must start at first bin"
                     raise ValueError(msg)
-                if newedges[-1] != axis.edges[-1]:
+                if not _matches_rebin_endpoint(newedges[-1], oldedges[::-1]):
                     msg = "Edges must end at last bin"
                     raise ValueError(msg)
-                matched_ixes = [np.abs(axis.edges - edge).argmin() for edge in newedges]
+                matched_ixes = [np.abs(oldedges - edge).argmin() for edge in newedges]
                 missing_edges = [
                     edge
                     for ix, edge in zip(matched_ixes, newedges, strict=False)
-                    if not np.isclose(axis.edges[ix], edge)
+                    if not np.isclose(oldedges[ix], edge)
                 ]
                 if missing_edges:
                     missing_edges_repr = ", ".join(map(str, missing_edges))
                     msg = f"Edge(s) {missing_edges_repr} not found in axis"
                     raise ValueError(msg)
-                return [
+                groups = [
                     int(ix - matched_ixes[i]) for i, ix in enumerate(matched_ixes[1:])
                 ]
+                if any(size < 1 for size in groups):
+                    msg = "Each requested bin must contain at least one source bin"
+                    raise ValueError(msg)
+                return groups
         raise ValueError("No rebinning factor or groups provided")
