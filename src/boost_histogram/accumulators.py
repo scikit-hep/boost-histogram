@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+__lazy_modules__ = {f"{__spec__.parent}.typing"}
+
 from ._core.accumulators import (  # pylint: disable=import-error,no-name-in-module
     Mean,
     Sum,

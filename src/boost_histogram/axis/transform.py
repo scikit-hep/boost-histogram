@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+__lazy_modules__ = {"copy", "typing"}
+
 import copy
 from typing import Any, ClassVar, Self
 

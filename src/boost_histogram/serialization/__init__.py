@@ -1,5 +1,14 @@
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "copy",
+    "numpy",
+    f"{(__spec__.parent or '').rsplit('.', 1)[0]}",
+    f"{__spec__.parent}._axis",
+    f"{__spec__.parent}._common",
+    f"{__spec__.parent}._storage",
+}
+
 import copy
 from typing import Any, TypeVar
 

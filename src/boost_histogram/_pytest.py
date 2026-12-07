@@ -10,6 +10,8 @@ or two axes, so it never interferes with unrelated assertions.
 
 from __future__ import annotations
 
+__lazy_modules__ = {"numpy", f"{__spec__.parent}.axis", f"{__spec__.parent}.histogram"}
+
 from typing import TYPE_CHECKING, Any
 
 import numpy as np

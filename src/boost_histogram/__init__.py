@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+__lazy_modules__ = {
+    f"{__spec__.parent}",
+    f"{__spec__.parent}.histogram",
+    f"{__spec__.parent}.tag",
+    f"{__spec__.parent}.version",
+}
+
 try:
     from . import _core  # noqa: F401
 except ImportError as err:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+__lazy_modules__ = {"typing", f"{__spec__.parent}._common"}
+
 import functools
 from typing import Any
 

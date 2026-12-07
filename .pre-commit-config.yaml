@@ -49,6 +49,13 @@ repos:
         files: ^(src|examples)
         additional_dependencies: [numpy~=2.4.0, pytest, uhi]
 
+  - repo: https://github.com/henryiii/flake8-lazy
+    rev: v1.0.0
+    hooks:
+      - id: flake8-lazy
+        args: [--apply=set, --strict-typing]
+        files: ^src/
+
   - repo: https://github.com/codespell-project/codespell
     rev: v2.4.3
     hooks:

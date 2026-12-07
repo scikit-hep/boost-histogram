@@ -1,5 +1,16 @@
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "collections.abc",
+    "copy",
+    "numpy",
+    "threading",
+    "warnings",
+    f"{__spec__.parent}.axis",
+    f"{__spec__.parent}.storage",
+    f"{__spec__.parent}.view",
+}
+
 import collections.abc
 import copy
 import enum

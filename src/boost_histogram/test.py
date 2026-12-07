@@ -5,6 +5,8 @@ correctly. Run with `python -m boost_histogram.test`.
 
 from __future__ import annotations
 
+__lazy_modules__ = {"pickle"}
+
 import pickle
 import unittest
 
