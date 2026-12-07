@@ -2,6 +2,14 @@
 # not recommended)
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "collections.abc",
+    "copy",
+    "numpy",
+    "operator",
+    f"{__spec__.parent}.typing",
+}
+
 import copy
 import operator
 from builtins import sum

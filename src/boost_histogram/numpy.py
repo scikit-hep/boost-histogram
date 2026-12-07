@@ -1,5 +1,14 @@
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "collections.abc",
+    "contextlib",
+    "functools",
+    "operator",
+    f"{__spec__.parent}",
+    f"{__spec__.parent}.histogram",
+}
+
 import contextlib
 import typing
 from collections.abc import Sequence

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+__lazy_modules__ = {"collections.abc"}
+
 import typing
 from collections.abc import Callable, Iterator
 from typing import ClassVar, Protocol, TypeVar

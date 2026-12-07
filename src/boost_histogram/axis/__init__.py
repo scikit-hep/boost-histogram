@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "copy",
+    "functools",
+    "numpy",
+    f"{__spec__.parent}",
+    f"{__spec__.parent}.transform",
+}
+
 import copy
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
