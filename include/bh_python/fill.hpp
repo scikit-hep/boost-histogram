@@ -275,7 +275,28 @@ bool to_int64(py::handle h, std::int64_t& out) {
 
 // False if the weights need the double path
 template <bool Strict>
-bool to_int64_array(const py::array& array, c_array_t<std::int64_t>& out) {
+bool to_int64_items(const py::sequence& items, c_array_t<std::int64_t>& result) {
+    auto* data       = result.mutable_data();
+    bool all_integer = true;
+    for(std::size_t i = 0; i < result.size(); ++i) {
+        const py::object item = items[i];
+        if(!is_integer_object(item)) {
+            if(!Strict)
+                return false;
+            // Check later integer weights before falling back to double.
+            all_integer = false;
+        } else if(!to_int64<Strict>(item, data[i])) {
+            return false;
+        }
+    }
+    return all_integer;
+}
+
+// False if the weights need the double path
+template <bool Strict>
+bool to_int64_array(py::handle original,
+                    const py::array& array,
+                    c_array_t<std::int64_t>& out) {
     const auto dtype  = array.dtype();
     const auto kind   = dtype.kind();
     const auto nbytes = dtype.itemsize();
@@ -299,22 +320,21 @@ bool to_int64_array(const py::array& array, c_array_t<std::int64_t>& out) {
         const auto items = py::cast<py::sequence>(array.attr("ravel")());
         c_array_t<std::int64_t> result(
             std::vector<py::ssize_t>(array.shape(), array.shape() + array.ndim()));
-        auto* data       = result.mutable_data();
-        bool all_integer = true;
-        for(std::size_t i = 0; i < result.size(); ++i) {
-            const py::object item = items[i];
-            if(!is_integer_object(item)) {
-                if(!Strict)
-                    return false;
-                // Check later integer weights before falling back to double.
-                all_integer = false;
-            } else if(!to_int64<Strict>(item, data[i])) {
-                return false;
+        if(to_int64_items<Strict>(items, result)) {
+            out = std::move(result);
+            return true;
+        }
+    } else if(kind == 'f' && array.ndim() == 1 && !py::isinstance<py::array>(original)
+              && py::isinstance<py::sequence>(original)) {
+        // NumPy can promote mixed signed and unsigned integers to float.
+        const auto items = py::reinterpret_borrow<py::sequence>(original);
+        if(items.size() == static_cast<std::size_t>(array.size())) {
+            c_array_t<std::int64_t> result(array.size());
+            if(to_int64_items<Strict>(items, result)) {
+                out = std::move(result);
+                return true;
             }
         }
-        if(all_integer)
-            out = std::move(result);
-        return all_integer;
     }
     return false;
 }
@@ -343,7 +363,7 @@ auto get_weight_impl(py::handle w, integer_weights<Strict>) {
     }
 
     c_array_t<std::int64_t> exact;
-    if(to_int64_array<Strict>(array, exact)) {
+    if(to_int64_array<Strict>(w, array, exact)) {
         if(scalar)
             weight = *exact.data();
         else
@@ -354,6 +374,16 @@ auto get_weight_impl(py::handle w, integer_weights<Strict>) {
         weight = py::cast<c_array_t<double>>(array);
     }
     return weight;
+}
+
+template <bool Strict>
+py::object prepare_weight(py::handle weight) {
+    return variant::visit(
+        overload([](variant::monostate) -> py::object { return py::none(); },
+                 [](std::int64_t value) -> py::object { return py::int_(value); },
+                 [](double value) -> py::object { return py::float_(value); },
+                 [](const py::array& value) -> py::object { return value; }),
+        get_weight_impl(weight, integer_weights<Strict>{}));
 }
 
 template <class Storage>

@@ -6,6 +6,7 @@ import importlib.resources
 import json
 import math
 import sys
+from typing import Any
 
 import numpy as np
 import pytest
@@ -324,12 +325,12 @@ def test_uhi_direct_conversion():
     assert h == h2
 
 
-def test_uhi_protocol_object_conversion():
+def test_uhi_protocol_object_conversion() -> None:
     class Wrapper:
-        def __init__(self, hist):
+        def __init__(self, hist: bh.Histogram[Any]) -> None:
             self._hist = hist
 
-        def _to_uhi_(self):
+        def _to_uhi_(self) -> dict[str, Any]:
             return to_uhi(self._hist)
 
     h = bh.Histogram(

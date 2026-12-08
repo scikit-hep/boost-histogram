@@ -419,7 +419,7 @@ def test_density_high_offset_entry_points(entry):
 @pytest.mark.parametrize("last", [np.finfo("d").max, np.inf])
 def test_histogram_extreme_last_edge(density, last):
     bins = np.array([0.0, 1.0, last])
-    sample = np.array([0.5, 1.0, np.finfo("d").max])
+    sample = np.array([0.5, 1.0, np.finfo("d").max, np.inf])
     expected, expected_edges = np.histogram(sample, bins=bins, density=density)
     actual, actual_edges = bh.numpy.histogram(sample, bins=bins, density=density)
     np.testing.assert_array_equal(actual_edges, expected_edges)

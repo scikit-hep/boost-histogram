@@ -35,6 +35,7 @@ from .view import MeanView, WeightedMeanView, WeightedSumView, _to_view
 
 if TYPE_CHECKING:
     from types import EllipsisType
+    from typing import Protocol
 
     from .typing import (
         Accumulator,
@@ -45,6 +46,9 @@ if TYPE_CHECKING:
         WeightedMean,
         WeightedSum,
     )
+
+    class _UHIConvertible(Protocol):
+        def _to_uhi_(self) -> dict[str, Any]: ...
 
 
 class Kind(enum.StrEnum):
@@ -332,9 +336,24 @@ class Histogram(typing.Generic[S]):
         __dict__: Any = ...,
     ) -> None: ...
 
+    @typing.overload
+    def __init__(
+        self: Histogram[Any],
+        arg: _UHIConvertible,
+        /,
+        *,
+        metadata: Any = ...,
+        __dict__: Any = ...,
+    ) -> None: ...
+
     def __init__(
         self,
-        *axes: Axis | CppAxis | Histogram[Any] | CppHistogram | dict[str, Any],
+        *axes: Axis
+        | CppAxis
+        | Histogram[Any]
+        | CppHistogram
+        | dict[str, Any]
+        | _UHIConvertible,
         storage: S | None = None,
         metadata: Any = NO_METADATA,
         __dict__: Any = None,
@@ -968,7 +987,24 @@ class Histogram(typing.Generic[S]):
 
         # Convert to NumPy arrays
         args_ars = _fill_cast(args)
-        weight_ars = _fill_cast(weight)
+        integer_hist = (
+            self._hist
+            if isinstance(
+                self._hist,
+                (
+                    _core.hist.any_int64,
+                    _core.hist.any_atomic_int64,
+                    _core.hist.any_unlimited,
+                ),
+            )
+            else None
+        )
+        # Keep sequences intact until the native integer weight conversion.
+        weight_ars = (
+            _fill_cast(weight)
+            if integer_hist is None or hasattr(weight, "__array__")
+            else weight
+        )
         sample_ars = _fill_cast(sample)
 
         # Broadcast scalar positional args to match sample length when sample is an array.
@@ -1000,6 +1036,9 @@ class Histogram(typing.Generic[S]):
             _core.storage.weighted_mean,
         }:
             raise RuntimeError("Mean histograms do not support threaded filling")
+
+        if integer_hist is not None and weight_ars is not None:
+            weight_ars = integer_hist._prepare_weight(weight_ars)
 
         # If everything is scalar, there is only a single fill; threading would
         # incorrectly repeat it, so fill directly instead.
