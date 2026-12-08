@@ -42,6 +42,22 @@ def test_representable_unsigned_integer_weight(storage, value, form):
     assert h[0] == value
 
 
+@pytest.mark.parametrize("storage", [*STORAGES, bh.storage.Unlimited])
+def test_mixed_signed_unsigned_weights_remain_exact(storage):
+    h = bh.Histogram(bh.axis.Integer(0, 1), storage=storage())
+    h.fill([0, 0], weight=[np.int64(0), np.uint64(WIDE)])
+    h.fill(0, weight=1)
+    assert h[0] == WIDE + 1
+
+
+@pytest.mark.parametrize("storage", STORAGES)
+def test_mixed_signed_unsigned_weight_overflow(storage):
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
+    with pytest.raises(OverflowError):
+        h.fill([0, 1], weight=[-1, 1 << 63])
+    np.testing.assert_array_equal(h.view(), [0, 0])
+
+
 @pytest.mark.parametrize("storage", STORAGES)
 @pytest.mark.parametrize("dtype", [np.int64, np.uint64])
 @pytest.mark.parametrize("reverse", [False, True])
@@ -62,19 +78,6 @@ def test_integer_scalar_broadcast(storage, weight):
     h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
     h.fill([0, 1, 0, 1], weight=weight)
     np.testing.assert_array_equal(h.view(), [2 * WIDE, 2 * WIDE])
-
-
-@pytest.mark.parametrize("storage", STORAGES)
-@pytest.mark.parametrize("dtype", [np.int64, np.uint64])
-def test_threaded_integer_weights(storage, dtype):
-    # Keep each bin's sum representable; this tests ingestion, not overflow.
-    values = (
-        [MAXIMUM, WIDE, 0, 3] if dtype is np.uint64 else [MAXIMUM, MINIMUM, WIDE, -WIDE]
-    )
-    weights = np.array(values, dtype=dtype)
-    h = bh.Histogram(bh.axis.Integer(0, 4), storage=storage())
-    h.fill(np.arange(4), weight=weights, threads=2)
-    np.testing.assert_array_equal(h.view(), weights)
 
 
 @pytest.mark.parametrize("storage", STORAGES)

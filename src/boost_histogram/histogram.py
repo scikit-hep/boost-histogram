@@ -1173,7 +1173,24 @@ class Histogram(typing.Generic[S]):
 
         # Convert to NumPy arrays
         args_ars = _fill_cast(args)
-        weight_ars = _fill_cast(weight)
+        integer_hist = (
+            self._hist
+            if isinstance(
+                self._hist,
+                (
+                    _core.hist.any_int64,
+                    _core.hist.any_atomic_int64,
+                    _core.hist.any_unlimited,
+                ),
+            )
+            else None
+        )
+        # Keep sequences intact until the native integer weight conversion.
+        weight_ars = (
+            _fill_cast(weight)
+            if integer_hist is None or hasattr(weight, "__array__")
+            else weight
+        )
         sample_ars = _fill_cast(sample)
 
         # Broadcast scalar positional args to match sample length when sample is an array.
@@ -1202,6 +1219,9 @@ class Histogram(typing.Generic[S]):
 
         if self._hist._storage_type in _mean_storages:
             raise RuntimeError("Mean histograms do not support threaded filling")
+
+        if integer_hist is not None and weight_ars is not None:
+            weight_ars = integer_hist._prepare_weight(weight_ars)
 
         # If everything is scalar, there is only a single fill; threading would
         # incorrectly repeat it, so fill directly instead.
