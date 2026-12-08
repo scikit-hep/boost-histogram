@@ -15,6 +15,21 @@ bin edges. The following transforms are built in:
 There is also a flexible ``bh.axis.transform.Function``, which allows you to specify arbitrary conversion functions (detailed below).
 
 
+Logarithmic bounds
+------------------
+
+Both ``start`` and ``stop`` must be finite and strictly positive for
+``bh.axis.transform.log``. A zero or negative bound raises
+``ValueError: forward transform of start or stop invalid``.
+
+.. code-block:: python
+
+   import boost_histogram as bh
+
+   axis = bh.axis.Regular(3, 1, 1000, transform=bh.axis.transform.log)
+
+This axis has bin edges at 1, 10, 100, and 1000.
+
 Simple custom transforms
 ------------------------
 
