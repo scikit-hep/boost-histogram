@@ -20,13 +20,14 @@ y_data = 0.5 * np.random.randn(1_000)
 # Fill histogram with NumPy arrays, this is very fast
 h.fill(x_data, y_data)
 
-# Get numpy.histogram compatible representation of the histogram
-w, x, y = h.to_numpy()
+# Get the counts and bin edges in the same order as np.histogram2d.
+# For just the counts, h.view() gives a view without copying; the edges
+# are available separately as h.axes[0].edges and h.axes[1].edges.
+counts, x_edges, y_edges = h.to_numpy()
 
-# Draw the count matrix
-
+# pcolormesh expects rows to correspond to y and columns to x.
 fig, ax = plt.subplots()
-ax.pcolormesh(x, y, w.T)
+ax.pcolormesh(x_edges, y_edges, counts.T)
 ax.set_xlabel(h.axes[0].metadata)
 ax.set_ylabel(h.axes[1].metadata)
 ax.set_aspect("equal")

@@ -10,9 +10,11 @@ h = bh.Histogram(
     storage=bh.storage.Weight(),
 )
 
-# fill histogram with numbers
+# Each bin receives four entries of weight 2: the sum of weights is 8,
+# and the standard deviation is sqrt(4 * 2**2) = 4.
 x = (2e0, 2e1, 2e2, 2e3, 2e4)
-h.fill(x, weight=4)  # increment bin counter by 4
+for _ in range(4):
+    h.fill(x, weight=2)
 
 # iterate over bins and access bin counter
 for idx, (lower, upper) in enumerate(h.axes[0]):
@@ -28,12 +30,3 @@ lo, up = h.axes[0][bh.overflow]
 print(
     f"overflow  [{lo:g}, {up:g}): {h[bh.overflow].value} +/- {h[bh.overflow].variance ** 0.5}"
 )
-
-# prints:
-# bin 0 x in [1.0, 10.0): 4.0 +/- 4.0
-# bin 1 x in [10.0, 100.0): 4.0 +/- 4.0
-# bin 2 x in [100.0, 1000.0): 4.0 +/- 4.0
-# bin 3 x in [1000.0, 10000.0): 4.0 +/- 4.0
-# bin 4 x in [10000.0, 100000.0): 4.0 +/- 4.0
-# underflow [0.0, 1.0): 0.0 +/- 0.0
-# overflow  [100000.0, inf): 0.0 +/- 0.0
