@@ -67,6 +67,7 @@ jobs:
           - os: windows-latest
             arch: auto64
             build: "gp*"
+            uv-version: "0.13.7" # uv 0.13.8 added a CPU probe that fails on Windows GraalPy.
 
           - os: windows-latest
             arch: auto32
@@ -98,7 +99,9 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: ${{ matrix.uv-version }}
 
       - uses: pypa/cibuildwheel@v4.3
         env:
@@ -242,7 +245,7 @@ jobs:
         run: ls -lh dist
 
       - name: Upload wheel to Anaconda Cloud as nightly
-        uses: scientific-python/upload-nightly-action@16fa02eacee1655195143de09f03676e60ef2bf5 # 0.6.5
+        uses: scientific-python/upload-nightly-action@5a74a2a4ec19d7ab8b5317c1cdd356c150d92cd0 # 0.6.6
         with:
           artifacts_path: dist
           anaconda_nightly_upload_token: ${{ secrets.ANACONDA_ORG_UPLOAD_TOKEN }}
