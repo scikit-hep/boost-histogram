@@ -589,9 +589,9 @@ class Integer(Axis, family=boost_histogram):
         Parameters
         ----------
         start : int
-            The beginning value for the axis
+            The first integer included in the axis.
         stop : int
-            The ending value for the axis. (start-stop) bins will be created.
+            The exclusive upper bound. The axis starts with ``stop - start`` regular bins.
         metadata : object
             Any Python object to attach to the axis, like a label.
         underflow : bool = True
