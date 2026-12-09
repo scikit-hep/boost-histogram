@@ -309,6 +309,27 @@ class WeightedSumView(View):
             ufunc(raw1**2, raw2["variance"], out=out["variance"], **kwargs)
 
 
+def _combined_mean(
+    n1: Any, mu1: Any, n2: Any, mu2: Any, total: Any
+) -> np.typing.NDArray[Any]:
+    """Weight-weighted average of two means, matching C++ ``combined_mean``.
+
+    Equal means are kept exactly, and the weighted sum is rescaled when it
+    overflows. The result is 0 (not NaN) where both operands are empty.
+    """
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        weighted_sum = n1 * mu1 + n2 * mu2
+        nonzero = total != 0
+        value = np.where(nonzero, weighted_sum / np.where(nonzero, total, 1), 0.0)
+        rescale = nonzero & ~np.isfinite(weighted_sum) & np.isfinite(total)
+        if np.any(rescale):
+            safe_total = np.where(rescale, total, 1)
+            rescaled = (n1 / safe_total) * mu1 + (n2 / safe_total) * mu2
+            value = np.where(rescale, rescaled, value)
+        result: np.typing.NDArray[Any] = np.where(nonzero & (mu1 == mu2), mu1, value)
+    return result
+
+
 class _MeanArithmetic:
     """Combine + scalar-scaling arithmetic shared by the mean-like views.
 
@@ -347,9 +368,7 @@ class _MeanArithmetic:
         mu1, mu2 = raw1["value"], raw2["value"]
 
         total = n1 + n2
-        # New mean = weight-weighted average; 0 (not NaN) where both are empty.
-        new_value = np.zeros_like(total)
-        np.divide(n1 * mu1 + n2 * mu2, total, out=new_value, where=total != 0)
+        new_value = _combined_mean(n1, mu1, n2, mu2, total)
 
         # ``deltas`` uses the *new* value; empty operands contribute nothing.
         # Compute every field into a fresh array *before* writing, so an
