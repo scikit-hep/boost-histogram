@@ -25,9 +25,8 @@
 namespace storage {
 
 // Sparse storage only allocates cells that are actually filled, by keeping them
-// in a hash map keyed on the (flattened) bin index. Accumulator-backed sparse
-// storages need https://github.com/boostorg/histogram/pull/421 (Boost 1.92), so
-// for now only the arithmetic double_sparse is exposed.
+// in a hash map keyed on the (flattened) bin index. Only double_sparse is
+// exposed for now.
 template <typename T>
 using sparse_storage = bh::storage_adaptor<std::unordered_map<std::size_t, T>>;
 
@@ -212,12 +211,9 @@ void load(Archive& ar,
 
 // Sparse storage cannot be flat-serialized: its hash map only holds filled
 // cells. We instead store the logical size plus parallel (key, value) arrays.
-// storage_adaptor publicly inherits the underlying map, so the upcast exposes
-// just the filled cells.
 template <class Archive>
 void save(Archive& ar, const storage::double_sparse& s, unsigned /* version */) {
-    using map_type  = std::unordered_map<std::size_t, double>;
-    const auto& map = static_cast<const map_type&>(s);
+    const auto& map = s.node_access();
     const auto n    = static_cast<py::ssize_t>(map.size());
 
     py::array_t<std::uint64_t> keys(n);

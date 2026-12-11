@@ -130,8 +130,7 @@ Unsupported -- raises ``TypeError``:
    collapsing the axis (``h[2:3, :]``) to stay sparse, or densify first.
 
 Only ``double`` sparse storage is available for now; accumulator-backed sparse
-storages (the equivalent of ``Weight``, ``Mean``, ...) are waiting on a
-Boost.Histogram fix that ships in Boost 1.92.
+storages (the equivalent of ``Weight``, ``Mean``, ...) are not available yet.
 
 Reading the filled cells
 """"""""""""""""""""""""

@@ -199,10 +199,7 @@ py::tuple histogram_to_coo(bh::histogram<A, storage::sparse_storage<T>>& h, bool
     const auto layout = detail::make_axis_layout(axes);
     const auto rank   = layout.size();
 
-    // storage_adaptor publicly inherits map_impl<T>, which publicly inherits the
-    // underlying map, so this upcast exposes only the filled cells.
-    using map_type  = std::unordered_map<std::size_t, T>;
-    const auto& map = static_cast<const map_type&>(storage);
+    const auto& map = storage.node_access();
 
     std::vector<std::vector<py::ssize_t>> idx_cols(rank);
     std::vector<T> vals;
@@ -287,11 +284,7 @@ void histogram_from_coo(bh::histogram<A, storage::sparse_storage<T>>& h,
 
 template <class A, class S>
 auto histogram_sum(const bh::histogram<A, S>& h, bool flow) {
-    // A rank-0 histogram has no flow bins, so inner == all. Use all to avoid
-    // Boost's indexed range, which is UB for rank-0 (it reads uninitialized
-    // per-axis state); the all path uses plain iteration instead.
-    const auto cov = (flow || h.rank() == 0) ? bh::coverage::all : bh::coverage::inner;
-    return bh::algorithm::sum(h, cov);
+    return bh::algorithm::sum(h, flow ? bh::coverage::all : bh::coverage::inner);
 }
 
 /// The storage iterator of a map-backed histogram visits every *logical* cell
@@ -300,8 +293,7 @@ auto histogram_sum(const bh::histogram<A, S>& h, bool flow) {
 /// the filled cells instead; flow=false unravels each key to skip flow cells.
 template <class A, class T>
 T histogram_sum(const bh::histogram<A, storage::sparse_storage<T>>& h, bool flow) {
-    using map_type  = std::unordered_map<std::size_t, T>;
-    const auto& map = static_cast<const map_type&>(bh::unsafe_access::storage(h));
+    const auto& map = bh::unsafe_access::storage(h).node_access();
 
     T total{};
     if(flow) {
@@ -319,12 +311,6 @@ T histogram_sum(const bh::histogram<A, storage::sparse_storage<T>>& h, bool flow
 
 template <class A, class S>
 bool histogram_empty(const bh::histogram<A, S>& h, bool flow) {
-    if(h.rank() == 0) {
-        // algorithm::empty drives the same rank-0-UB indexed range; check the
-        // single cell directly instead.
-        using value_type = typename bh::histogram<A, S>::value_type;
-        return !(*h.begin() != value_type());
-    }
     return bh::algorithm::empty(h, flow ? bh::coverage::all : bh::coverage::inner);
 }
 
@@ -332,8 +318,7 @@ bool histogram_empty(const bh::histogram<A, S>& h, bool flow) {
 /// (see histogram_sum). Explicit zeros (left behind by e.g. -=) count as empty.
 template <class A, class T>
 bool histogram_empty(const bh::histogram<A, storage::sparse_storage<T>>& h, bool flow) {
-    using map_type  = std::unordered_map<std::size_t, T>;
-    const auto& map = static_cast<const map_type&>(bh::unsafe_access::storage(h));
+    const auto& map = bh::unsafe_access::storage(h).node_access();
 
     if(flow)
         return std::all_of(
@@ -360,9 +345,8 @@ bool histogram_equal(const bh::histogram<A, storage::sparse_storage<T>>& a,
     if(!bh::detail::axes_equal(bh::unsafe_access::axes(a), bh::unsafe_access::axes(b)))
         return false;
 
-    using map_type = std::unordered_map<std::size_t, T>;
-    const auto& ma = static_cast<const map_type&>(bh::unsafe_access::storage(a));
-    const auto& mb = static_cast<const map_type&>(bh::unsafe_access::storage(b));
+    const auto& ma = bh::unsafe_access::storage(a).node_access();
+    const auto& mb = bh::unsafe_access::storage(b).node_access();
 
     for(const auto& kv : ma) {
         const auto it = mb.find(kv.first);
@@ -413,9 +397,8 @@ inline void unravel_signed(std::size_t lin,
 /// axes like bh::histogram::operator+= does for the whole grid.
 template <class Hist, class Axes, class T>
 void add_translated_cells(Hist& dst, const Axes& dst_axes, const Hist& src) {
-    using map_type    = std::unordered_map<std::size_t, T>;
     const auto& saxes = bh::unsafe_access::axes(src);
-    const auto& smap  = static_cast<const map_type&>(bh::unsafe_access::storage(src));
+    const auto& smap  = bh::unsafe_access::storage(src).node_access();
     const auto tr     = bh::detail::make_index_translator(dst_axes, saxes);
     const auto layout = make_axis_layout(saxes);
 
@@ -450,7 +433,7 @@ void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
     using map_type    = std::unordered_map<std::size_t, T>;
     const auto& laxes = bh::unsafe_access::axes(lhs);
     const auto& raxes = bh::unsafe_access::axes(rhs);
-    const auto& rmap  = static_cast<const map_type&>(bh::unsafe_access::storage(rhs));
+    const auto& rmap  = bh::unsafe_access::storage(rhs).node_access();
 
     if(bh::detail::axes_equal(laxes, raxes)) {
         auto& lmap = static_cast<map_type&>(bh::unsafe_access::storage(lhs));
@@ -481,7 +464,7 @@ void histogram_isub(bh::histogram<A, storage::sparse_storage<T>>& lhs,
 
     using map_type   = std::unordered_map<std::size_t, T>;
     auto& lmap       = static_cast<map_type&>(bh::unsafe_access::storage(lhs));
-    const auto& rmap = static_cast<const map_type&>(bh::unsafe_access::storage(rhs));
+    const auto& rmap = bh::unsafe_access::storage(rhs).node_access();
     detail::add_scaled_map(lmap, rmap, T{-1});
 }
 
@@ -552,7 +535,9 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
                         // example [1, 4] with merge = 2 is reduced to [1, 3]
                         o.end.index -= (o.end.index - o.begin.index)
                                        % static_cast<index_type>(o.merge);
-                        using Ax2 = std::decay_t<decltype(a_in)>;
+                        o.reduced_end = (o.end.index - o.begin.index)
+                                        / static_cast<index_type>(o.merge);
+                        using Ax2     = std::decay_t<decltype(a_in)>;
                         return Ax2(a_in, o.begin.index, o.end.index, o.merge);
                     },
                     [iaxis](const auto& a_in) {
@@ -570,6 +555,7 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
                 o.merge             = 1;
                 o.begin.index       = 0;
                 o.end.index         = a_in.size();
+                o.reduced_end       = a_in.size();
                 return a_in;
             }
         });
@@ -577,8 +563,7 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
     auto result = bh::histogram<A, storage::sparse_storage<T>>(
         std::move(axes), storage::sparse_storage<T>());
 
-    using map_type    = std::unordered_map<std::size_t, T>;
-    const auto& map   = static_cast<const map_type&>(bh::unsafe_access::storage(h));
+    const auto& map   = bh::unsafe_access::storage(h).node_access();
     const auto layout = detail::make_axis_layout(old_axes);
     const auto rank   = layout.size();
 
@@ -606,11 +591,9 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
                 if(i >= 0)
                     i /= static_cast<index_type>(o->merge);
                 else
-                    i = o->end.index;
-                const auto reduced_axis_end = (o->end.index - o->begin.index)
-                                              / static_cast<index_type>(o->merge);
-                if(i >= reduced_axis_end) {
-                    i = reduced_axis_end;
+                    i = o->reduced_end;
+                if(i >= o->reduced_end) {
+                    i = o->reduced_end;
                     if(!o->use_overflow_bin)
                         skip = true;
                 }
@@ -652,7 +635,7 @@ auto histogram_project(const bh::histogram<A, storage::sparse_storage<T>>& h,
         std::move(axes), storage::sparse_storage<T>());
 
     using map_type    = std::unordered_map<std::size_t, T>;
-    const auto& map   = static_cast<const map_type&>(bh::unsafe_access::storage(h));
+    const auto& map   = bh::unsafe_access::storage(h).node_access();
     auto& out_map     = static_cast<map_type&>(bh::unsafe_access::storage(result));
     const auto layout = detail::make_axis_layout(old_axes);
     const auto rank   = layout.size();
