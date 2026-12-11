@@ -220,20 +220,6 @@ def test_noflow_cats():
     assert h.sum() == 2
 
 
-def _has_issue_960_bug():
-    # Probe for the upstream Boost.Histogram bug where a broadcast scalar argument
-    # invalidates an entire bulk fill when an earlier non-inclusive axis dropped the
-    # first array entry. Returns True while the (vendored) bug is present.
-    h = bh.Histogram(bh.axis.IntCategory([1], overflow=False), bh.axis.IntCategory([1]))
-    h.fill([0, 1], 1)  # first entry (0) is out of range on the non-inclusive axis
-    return h.sum() == 0
-
-
-@pytest.mark.xfail(
-    _has_issue_960_bug(),
-    reason="upstream Boost.Histogram bug, fixed upstream; pending boost bump (#960)",
-    strict=True,
-)
 def test_noflow_cat_scalar_broadcast():
     # https://github.com/scikit-hep/boost-histogram/issues/960
     # A broadcast scalar on a later axis must not zero the whole fill when an earlier
@@ -1330,9 +1316,7 @@ def test_numpy_conversion_5():
 
 
 def test_rank0_sum_empty():
-    # A rank-0 histogram has a single cell and no flow bins. inner coverage
-    # used to drive Boost's indexed range, which is UB for rank-0 and crashed
-    # depending on stack layout (e.g. free-threaded Windows). inner == all here.
+    # A rank-0 histogram has a single cell and no flow bins (boostorg/histogram#430)
     h = bh.Histogram()
     assert h.ndim == 0
     assert h.empty() is True
@@ -1349,9 +1333,6 @@ def test_rank0_sum_empty():
 
 
 def test_rank0_project():
-    # project() drives the same rank-0-UB indexed range as sum()/empty() above,
-    # and unlike those it cannot be avoided by picking a coverage. The identity
-    # is the only valid projection of a rank-0 histogram.
     h = bh.Histogram()
     h.fill()
     assert h.project().ndim == 0
@@ -1359,9 +1340,7 @@ def test_rank0_project():
 
 
 def test_rank0_reduce():
-    # reduce() drives the same rank-0-UB indexed range. Nothing public reaches
-    # it on a rank-0 histogram today (__getitem__ only reduces when it has
-    # slices to apply), so exercise the binding directly.
+    # Nothing public reduces a rank-0 histogram, so call the binding directly
     h = bh.Histogram()
     h.fill()
     assert h._reduce().ndim == 0

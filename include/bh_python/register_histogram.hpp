@@ -241,13 +241,8 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
             "sum",
             [](const histogram_t& self, bool flow) {
                 const py::gil_scoped_release release;
-                // A rank-0 histogram has no flow bins, so inner == all. Use
-                // all to avoid Boost's indexed range, which is UB for rank-0
-                // (it reads uninitialized per-axis state); the all path uses
-                // plain iteration instead.
-                const auto cov = (flow || self.rank() == 0) ? bh::coverage::all
-                                                            : bh::coverage::inner;
-                return bh::algorithm::sum(self, cov);
+                return bh::algorithm::sum(
+                    self, flow ? bh::coverage::all : bh::coverage::inner);
             },
             "flow"_a = false)
 
@@ -255,12 +250,6 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
             "empty",
             [](const histogram_t& self, bool flow) {
                 const py::gil_scoped_release release;
-                if(self.rank() == 0) {
-                    // algorithm::empty drives the same rank-0-UB indexed range;
-                    // check the single cell directly instead.
-                    using value_type = typename histogram_t::value_type;
-                    return !(*self.begin() != value_type());
-                }
                 return bh::algorithm::empty(
                     self, flow ? bh::coverage::all : bh::coverage::inner);
             },
@@ -270,11 +259,6 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
              [](const histogram_t& self, const py::args& args) -> histogram_t {
                  auto commands
                      = py::cast<std::vector<bh::algorithm::reduce_command>>(args);
-                 // reduce drives the same rank-0-UB indexed range; with no
-                 // commands there is nothing to do, and any axis index is
-                 // rejected before that point.
-                 if(self.rank() == 0 && commands.empty())
-                     return self;
                  const py::gil_scoped_release release;
                  return bh::algorithm::reduce(self, commands);
              })
@@ -282,10 +266,6 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
         .def("project",
              [](const histogram_t& self, const py::args& values) -> histogram_t {
                  auto cpp_values = py::cast<std::vector<unsigned>>(values);
-                 // Same rank-0-UB indexed range; the identity is the only
-                 // projection a rank-0 histogram has.
-                 if(self.rank() == 0 && cpp_values.empty())
-                     return self;
                  const py::gil_scoped_release release;
                  return bh::algorithm::project(self, cpp_values);
              })
@@ -413,12 +393,8 @@ auto inline register_histogram<bh::multi_cell<double>>(py::module& m,
             "sum",
             [](const histogram_t& self, bool flow) -> value_type {
                 const py::gil_scoped_release release;
-                // rank-0 inner coverage drives Boost's indexed range, which is
-                // UB for rank-0; all coverage is equivalent (no flow bins) and
-                // uses plain iteration.
-                const auto cov    = (flow || self.rank() == 0) ? bh::coverage::all
-                                                               : bh::coverage::inner;
-                value_type result = bh::algorithm::sum(self, cov);
+                value_type result = bh::algorithm::sum(
+                    self, flow ? bh::coverage::all : bh::coverage::inner);
                 // A histogram with zero bins has no cells to accumulate, so the
                 // default-constructed accumulator stays empty. Return a
                 // zero-filled vector of length nelem so the result shape is
@@ -436,13 +412,12 @@ auto inline register_histogram<bh::multi_cell<double>>(py::module& m,
                 const py::gil_scoped_release release;
                 // A cell is empty when every element is zero; algorithm::empty
                 // compares against a default-constructed (zero length) cell,
-                // which never matches. rank 0 also drives the indexed range,
-                // which is UB for rank-0 histograms.
+                // which never matches.
                 const auto all_zero = [](const auto& cell) {
                     return std::all_of(
                         cell.begin(), cell.end(), [](double x) { return x == 0; });
                 };
-                if(flow || self.rank() == 0)
+                if(flow)
                     return std::all_of(self.begin(), self.end(), all_zero);
                 auto range = bh::indexed(self);
                 return std::all_of(range.begin(),
@@ -455,11 +430,6 @@ auto inline register_histogram<bh::multi_cell<double>>(py::module& m,
              [](const histogram_t& self, const py::args& args) -> histogram_t {
                  auto commands
                      = py::cast<std::vector<bh::algorithm::reduce_command>>(args);
-                 // reduce drives the same rank-0-UB indexed range; with no
-                 // commands there is nothing to do, and any axis index is
-                 // rejected before that point.
-                 if(self.rank() == 0 && commands.empty())
-                     return self;
                  const py::gil_scoped_release release;
                  return bh::algorithm::reduce(self, commands);
              })
@@ -467,10 +437,6 @@ auto inline register_histogram<bh::multi_cell<double>>(py::module& m,
         .def("project",
              [](const histogram_t& self, const py::args& values) -> histogram_t {
                  auto cpp_values = py::cast<std::vector<unsigned>>(values);
-                 // Same rank-0-UB indexed range; the identity is the only
-                 // projection a rank-0 histogram has.
-                 if(self.rank() == 0 && cpp_values.empty())
-                     return self;
                  const py::gil_scoped_release release;
                  return bh::algorithm::project(self, cpp_values);
              })
