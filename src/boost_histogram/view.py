@@ -103,16 +103,14 @@ class View(np.ndarray[Any, Any]):
                 return out_array.view(self.__class__)
 
         # Everything else fills a pre-allocated result of this view's dtype
-        (result,) = (
-            kwargs.pop("out")
-            if "out" in kwargs
-            else [
-                np.empty(
-                    np.broadcast_shapes(*(np.shape(r) for r in raw_inputs)),
-                    self.dtype,
-                )
-            ]
-        )
+        result: np.typing.NDArray[Any]
+        if "out" in kwargs:
+            (result,) = kwargs.pop("out")
+        else:
+            shapes = [raw.shape for raw in raw_inputs]
+            if "where" in kwargs:
+                shapes.append(np.shape(kwargs["where"]))
+            result = np.empty(np.broadcast_shapes(*shapes), self.dtype)
         if (
             isinstance(self, (MeanView, WeightedMeanView))
             and method == "__call__"
