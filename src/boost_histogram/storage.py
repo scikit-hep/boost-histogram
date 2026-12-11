@@ -14,12 +14,16 @@ __all__ = [
     "Double",
     "DoubleSparse",
     "Int64",
+    "Int64Sparse",
     "Mean",
+    "MeanSparse",
     "MultiCell",
     "Storage",
     "Unlimited",
     "Weight",
+    "WeightSparse",
     "WeightedMean",
+    "WeightedMeanSparse",
 ]
 
 
@@ -68,6 +72,41 @@ class DoubleSparse(store.double_sparse, Storage, family=boost_histogram):
     """
 
     accumulator = float
+
+
+class Int64Sparse(store.int64_sparse, Storage, family=boost_histogram):
+    """
+    Sparse storage of integers; see :class:`DoubleSparse`.
+    """
+
+    accumulator = int
+
+
+class WeightSparse(store.weight_sparse, Storage, family=boost_histogram):
+    """
+    Sparse storage of :class:`~boost_histogram.accumulators.WeightedSum`
+    cells; see :class:`DoubleSparse`.
+    """
+
+    accumulator = accumulators.WeightedSum
+
+
+class MeanSparse(store.mean_sparse, Storage, family=boost_histogram):
+    """
+    Sparse storage of :class:`~boost_histogram.accumulators.Mean` cells; see
+    :class:`DoubleSparse`.
+    """
+
+    accumulator = accumulators.Mean
+
+
+class WeightedMeanSparse(store.weighted_mean_sparse, Storage, family=boost_histogram):
+    """
+    Sparse storage of :class:`~boost_histogram.accumulators.WeightedMean`
+    cells; see :class:`DoubleSparse`.
+    """
+
+    accumulator = accumulators.WeightedMean
 
 
 class AtomicInt64(store.atomic_int64, Storage, family=boost_histogram):

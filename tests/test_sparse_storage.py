@@ -522,3 +522,183 @@ def test_matches_dense_values():
     indices, values = sparse.to_coo()
     rebuilt[indices] = values
     assert_array_equal(rebuilt, dense_view)
+
+
+# (sparse storage, dense equivalent, fill takes weight, fill takes sample)
+SPARSE_STORAGES = [
+    pytest.param(bh.storage.DoubleSparse, bh.storage.Double, True, False, id="double"),
+    pytest.param(bh.storage.Int64Sparse, bh.storage.Int64, False, False, id="int64"),
+    pytest.param(bh.storage.WeightSparse, bh.storage.Weight, True, False, id="weight"),
+    pytest.param(bh.storage.MeanSparse, bh.storage.Mean, False, True, id="mean"),
+    pytest.param(
+        bh.storage.WeightedMeanSparse,
+        bh.storage.WeightedMean,
+        True,
+        True,
+        id="weighted_mean",
+    ),
+]
+
+
+def _storage_pair(sparse_storage, dense_storage, weight, sample, n=60, seed=3):
+    """The same random fills in a (sparse, dense) histogram pair."""
+    rng = np.random.default_rng(seed)
+    args = (rng.uniform(-1, 6, n), rng.integers(-1, 4, n))  # includes flow hits
+    kwargs = {}
+    if weight:
+        kwargs["weight"] = rng.uniform(0.5, 2, n)
+    if sample:
+        kwargs["sample"] = rng.normal(size=n)
+    axes = (bh.axis.Regular(5, 0, 5), bh.axis.Regular(3, 0, 3))
+    sparse = bh.Histogram(*axes, storage=sparse_storage()).fill(*args, **kwargs)
+    dense = bh.Histogram(*axes, storage=dense_storage()).fill(*args, **kwargs)
+    return sparse, dense
+
+
+def _assert_matches_dense(sparse, dense):
+    # The hash map order changes the summation order, so allow rounding.
+    for flow in (False, True):
+        for accessor in ("values", "variances", "counts"):
+            got = getattr(sparse, accessor)(flow=flow)
+            expected = getattr(dense, accessor)(flow=flow)
+            if expected is None:
+                assert got is None
+            else:
+                assert got.dtype == expected.dtype
+                np.testing.assert_allclose(got, expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_all_sparse_fill_matches_dense(sparse_storage, dense_storage, w, s):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    assert sparse.storage_type is sparse_storage
+    assert sparse.kind == dense.kind
+    assert repr(sparse.storage_type()) == f"{sparse_storage.__name__}()"
+    _assert_matches_dense(sparse, dense)
+    # Exact: a single cell does not depend on the map order.
+    assert sparse[1, 1] == dense[1, 1]
+    assert sparse[bh.underflow, bh.overflow] == dense[bh.underflow, bh.overflow]
+    assert not sparse.empty()
+    with pytest.raises(TypeError, match="sparse"):
+        sparse.view()
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_all_sparse_sum(sparse_storage, dense_storage, w, s):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    for flow in (False, True):
+        got, expected = sparse.sum(flow=flow), dense.sum(flow=flow)
+        if isinstance(expected, float):
+            assert got == pytest.approx(expected)
+        else:
+            assert type(got) is type(expected)
+            assert got.value == pytest.approx(expected.value)
+            assert got.variance == pytest.approx(expected.variance)
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_all_sparse_to_coo(sparse_storage, dense_storage, w, s):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    indices, values = sparse.to_coo(flow=True)
+    dense_view = dense.view(flow=True)
+    assert type(values) is type(dense_view)
+    assert values.dtype == dense_view.dtype
+    assert len(values) < dense_view.size
+    assert_array_equal(values, dense_view[indices])
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@pytest.mark.parametrize("copy_fn", [copy.copy, copy.deepcopy, pickle_roundtrip])
+def test_all_sparse_copy_pickle(sparse_storage, dense_storage, w, s, copy_fn):
+    sparse, _ = _storage_pair(sparse_storage, dense_storage, w, s)
+    result = copy_fn(sparse)
+    assert result.storage_type is sparse_storage
+    assert result == sparse
+    assert pickle_roundtrip(sparse_storage()) == sparse_storage()
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@pytest.mark.parametrize("through_json", [False, True])
+def test_all_sparse_uhi_roundtrip(sparse_storage, dense_storage, w, s, through_json):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    data = to_uhi(sparse)
+    assert data["storage"]["sparse"] is True
+    assert data["storage"]["type"] == to_uhi(dense)["storage"]["type"]
+    info = data["writer_info"]["boost-histogram"]
+    assert info["storage_type"] == sparse_storage.__name__
+    if through_json:
+        data = json.loads(
+            json.dumps(data, default=lambda x: x.tolist()),
+        )
+    result = from_uhi(data)
+    assert result.storage_type is sparse_storage
+    # Mean storages rebuild the sum of deltas from the variance, so allow rounding.
+    _assert_matches_dense(result, from_uhi(to_uhi(dense)))
+
+    empty = from_uhi(to_uhi(bh.Histogram(*sparse.axes, storage=sparse_storage())))
+    assert empty.storage_type is sparse_storage
+    assert empty.empty(flow=True)
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_all_sparse_add_reduce_project(sparse_storage, dense_storage, w, s):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    other_sparse, other_dense = _storage_pair(
+        sparse_storage, dense_storage, w, s, seed=4
+    )
+    for got, expected in (
+        (sparse + other_sparse, dense + other_dense),
+        (sparse[1:4, :: bh.rebin(3)], dense[1:4, :: bh.rebin(3)]),
+        (sparse[:, sum], dense[:, sum]),
+        (sparse.project(1), dense.project(1)),
+    ):
+        assert got.storage_type is sparse_storage
+        _assert_matches_dense(got, expected)
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@pytest.mark.parametrize("op", [operator.mul, operator.truediv])
+def test_all_sparse_scalar_scale(sparse_storage, dense_storage, w, s, op):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    expected = op(dense, 2.0)
+    got = op(sparse, 2.0)
+    # Like Int64 -> Double, an integer sparse storage is promoted.
+    if sparse_storage is bh.storage.Int64Sparse:
+        assert got.storage_type is bh.storage.DoubleSparse
+    else:
+        assert got.storage_type is sparse_storage
+    assert_array_equal(got.values(flow=True), expected.values(flow=True))
+    variances = expected.view(flow=True)
+    if variances.dtype.names:
+        indices, values = got.to_coo(flow=True)
+        assert_array_equal(values, variances[indices])
+
+
+def test_int64_sparse_stays_integer():
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.Int64Sparse())
+    h.fill([1.5, 1.5, 3.5])
+    assert isinstance(h[1], int)
+    assert h.values().dtype == np.int64
+    h *= 3
+    assert h.storage_type is bh.storage.Int64Sparse
+    assert h[1] == 6
+
+
+def test_mean_sparse_requires_sample():
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.MeanSparse())
+    with pytest.raises((TypeError, KeyError), match="sample"):
+        h.fill([1.5])
+    h.fill([1.5, 1.5], sample=[1, 3])
+    assert h[1] == bh.accumulators.Mean(count=2, value=2, variance=2)
+
+
+def test_weight_sparse_threaded_fill():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, 5, 10_000)
+    weight = rng.uniform(size=10_000)
+    axis = bh.axis.Regular(5, 0, 5)
+    h = bh.Histogram(axis, storage=bh.storage.WeightSparse())
+    h.fill(x, weight=weight, threads=4)
+    ref = bh.Histogram(axis, storage=bh.storage.Weight()).fill(x, weight=weight)
+    np.testing.assert_allclose(h.values(), ref.values())
+    np.testing.assert_allclose(h.variances(), ref.variances())

@@ -21,10 +21,26 @@ def __dir__() -> list[str]:
     return __all__
 
 
+_SPARSE_STORAGES = (
+    storage.DoubleSparse,
+    storage.Int64Sparse,
+    storage.WeightSparse,
+    storage.MeanSparse,
+    storage.WeightedMeanSparse,
+)
+
+# Storages that UHI cannot tell apart from a plain one; restored by name from
+# the writer_info.
+_EXACT_STORAGES: dict[str, type[storage.Storage]] = {
+    cls.__name__: cls
+    for cls in (storage.AtomicInt64, storage.Unlimited, *_SPARSE_STORAGES)
+}
+
+
 def _storage_type_to_str(_storage: storage.Storage, /) -> str:
     """Return the canonical storage type string for a storage object."""
     match _storage:
-        case storage.Int64():
+        case storage.Int64() | storage.Int64Sparse():
             return "int"
         case storage.Double() | storage.DoubleSparse():
             return "double"
@@ -32,11 +48,11 @@ def _storage_type_to_str(_storage: storage.Storage, /) -> str:
             return "int"
         case storage.Unlimited():
             return "double"
-        case storage.Weight():
+        case storage.Weight() | storage.WeightSparse():
             return "weighted"
-        case storage.Mean():
+        case storage.Mean() | storage.MeanSparse():
             return "mean"
-        case storage.WeightedMean():
+        case storage.WeightedMean() | storage.WeightedMeanSparse():
             return "weighted_mean"
         case _:
             raise TypeError(f"Unsupported storage type: {_storage}")
@@ -51,7 +67,16 @@ def _storage_to_dict(_storage: storage.Storage, /, data: Any) -> dict[str, Any]:
 
 @_storage_to_dict.register(storage.Int64)
 @_storage_to_dict.register(storage.Double)
-def _(_storage: storage.Int64 | storage.Double, /, data: Any) -> dict[str, Any]:
+@_storage_to_dict.register(storage.Int64Sparse)
+@_storage_to_dict.register(storage.DoubleSparse)
+def _(
+    _storage: storage.Int64
+    | storage.Double
+    | storage.Int64Sparse
+    | storage.DoubleSparse,
+    /,
+    data: Any,
+) -> dict[str, Any]:
     return {"type": _storage_type_to_str(_storage), "values": data}
 
 
@@ -69,7 +94,8 @@ def _(
 
 
 @_storage_to_dict.register(storage.Weight)
-def _(_storage: storage.Weight, /, data: Any) -> dict[str, Any]:
+@_storage_to_dict.register(storage.WeightSparse)
+def _(_storage: storage.Weight | storage.WeightSparse, /, data: Any) -> dict[str, Any]:
     return {
         "type": _storage_type_to_str(_storage),
         "values": data.value,
@@ -78,7 +104,8 @@ def _(_storage: storage.Weight, /, data: Any) -> dict[str, Any]:
 
 
 @_storage_to_dict.register(storage.Mean)
-def _(_storage: storage.Mean, /, data: Any) -> dict[str, Any]:
+@_storage_to_dict.register(storage.MeanSparse)
+def _(_storage: storage.Mean | storage.MeanSparse, /, data: Any) -> dict[str, Any]:
     return {
         "type": _storage_type_to_str(_storage),
         "counts": data.count,
@@ -88,7 +115,10 @@ def _(_storage: storage.Mean, /, data: Any) -> dict[str, Any]:
 
 
 @_storage_to_dict.register(storage.WeightedMean)
-def _(_storage: storage.WeightedMean, /, data: Any) -> dict[str, Any]:
+@_storage_to_dict.register(storage.WeightedMeanSparse)
+def _(
+    _storage: storage.WeightedMean | storage.WeightedMeanSparse, /, data: Any
+) -> dict[str, Any]:
     return {
         "type": _storage_type_to_str(_storage),
         "sum_of_weights": data.sum_of_weights,
@@ -112,12 +142,8 @@ def _storage_from_dict(
             data.get("writer_info", {}).get("boost-histogram", {}).get("orig_type", "")
         )
 
-    if orig_type == "AtomicInt64":
-        return storage.AtomicInt64()
-    if orig_type == "Unlimited":
-        return storage.Unlimited()
-    if orig_type == "DoubleSparse":
-        return storage.DoubleSparse()
+    if orig_type in _EXACT_STORAGES:
+        return _EXACT_STORAGES[orig_type]()
 
     storage_type = data["type"]
     if storage_type == "int":

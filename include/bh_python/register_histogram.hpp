@@ -167,7 +167,7 @@ void register_sparse_coo(PyClass& hist, std::true_type) {
             "_from_coo",
             [](histogram_t& self,
                const py::array_t<py::ssize_t>& indices,
-               const py::array_t<double>& values,
+               const py::array_t<typename histogram_t::value_type>& values,
                bool flow) { histogram_from_coo(self, indices, values, flow); },
             "indices"_a,
             "values"_a,

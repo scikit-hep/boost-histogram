@@ -62,4 +62,28 @@ void register_histograms(py::module& hist) {
         "any_double_sparse",
         "N-dimensional histogram for real-valued data using sparse storage (only "
         "filled cells are stored) with any axis types.");
+
+    register_histogram<storage::int64_sparse>(
+        hist,
+        "any_int64_sparse",
+        "N-dimensional histogram for integer data using sparse storage with any axis "
+        "types.");
+
+    register_histogram<storage::weight_sparse>(
+        hist,
+        "any_weight_sparse",
+        "N-dimensional histogram for weighted data using sparse storage with any axis "
+        "types.");
+
+    register_histogram<storage::mean_sparse>(
+        hist,
+        "any_mean_sparse",
+        "N-dimensional histogram for sampled data using sparse storage with any axis "
+        "types.");
+
+    register_histogram<storage::weighted_mean_sparse>(
+        hist,
+        "any_weighted_mean_sparse",
+        "N-dimensional histogram for weighted and sampled data using sparse storage "
+        "with any axis types.");
 }

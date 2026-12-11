@@ -15,10 +15,12 @@ from typing import Any, TypeVar
 import numpy as np
 
 # pylint: disable-next=import-error
-from .. import histogram, storage, version
+from .. import histogram, version
 from ._axis import _axis_from_dict, _axis_to_dict
 from ._common import serialize_metadata
 from ._storage import (
+    _EXACT_STORAGES,
+    _SPARSE_STORAGES,
     _data_from_dict,
     _storage_from_dict,
     _storage_to_dict,
@@ -85,13 +87,14 @@ def to_uhi(
     storage_obj = h.storage
 
     # Store storage type info for types that serialize as a plain int/double, so
-    # the exact storage can be restored (AtomicInt64, Unlimited, DoubleSparse).
+    # the exact storage can be restored (AtomicInt64, Unlimited, sparse ones).
     storage_type_str = _storage_type_to_str(storage_obj)
-    is_sparse = issubclass(storage_type, storage.DoubleSparse)
-    if issubclass(
-        storage_type, (storage.AtomicInt64, storage.Unlimited, storage.DoubleSparse)
-    ):
-        writer_info["boost-histogram"]["storage_type"] = storage_type.__name__
+    is_sparse = issubclass(storage_type, _SPARSE_STORAGES)
+    exact_name = next(
+        (n for n, c in _EXACT_STORAGES.items() if issubclass(storage_type, c)), None
+    )
+    if exact_name is not None:
+        writer_info["boost-histogram"]["storage_type"] = exact_name
 
     data = {
         "uhi_schema": 1,
@@ -111,10 +114,9 @@ def to_uhi(
             else np.empty((0, values.shape[0]), dtype=np.intp)
         )
         data["storage"] = {
-            "type": storage_type_str,
+            **_storage_to_dict(storage_obj, values),
             "sparse": True,
             "indices": indices,
-            "values": values,
         }
     else:
         data["storage"] = _storage_to_dict(storage_obj, h.view(flow=True))
@@ -141,11 +143,21 @@ def from_uhi(data: dict[str, Any], /) -> histogram.Histogram[Any]:
     # the dense view-based reconstruction below. Scatter the cells back directly.
     if storage_data.get("sparse"):
         indices = np.asarray(storage_data["indices"], dtype=np.intp)
-        values = np.asarray(storage_data["values"], dtype=np.float64)
+        n_cells = len(storage_data["values"])
         # JSON round-trips can collapse a zero-length 2D array to 1D; restore it.
         if indices.ndim == 1:
-            indices = indices.reshape(len(h.axes), values.shape[0])
-        h._hist._from_coo(indices, values, True)  # type: ignore[attr-defined]
+            indices = indices.reshape(len(h.axes), n_cells)
+        # An empty read gives the cell dtype (a record for accumulators).
+        cells = np.zeros(n_cells, dtype=h.to_coo()[1].dtype)
+        raw_cells = np.asarray(_data_from_dict(storage_data))
+        match storage_data["type"]:
+            case "mean" | "weighted_mean":
+                _set_mean_data(cells, raw_cells)
+            case "weighted":
+                cells["value"], cells["variance"] = raw_cells.T
+            case _:
+                cells[:] = raw_cells
+        h._hist._from_coo(indices, cells, True)  # type: ignore[attr-defined]
         return h
 
     # Check if storage has data (if not, it's a structure-only histogram)

@@ -87,6 +87,31 @@ _histograms: set[type[CppHistogram]] = {
     _core.hist.any_weighted_mean,
     _core.hist.any_multi_cell,
     _core.hist.any_double_sparse,
+    _core.hist.any_int64_sparse,
+    _core.hist.any_weight_sparse,
+    _core.hist.any_mean_sparse,
+    _core.hist.any_weighted_mean_sparse,
+}
+
+_sparse_histogram_types: tuple[type[CppHistogram], ...] = (
+    _core.hist.any_double_sparse,
+    _core.hist.any_int64_sparse,
+    _core.hist.any_weight_sparse,
+    _core.hist.any_mean_sparse,
+    _core.hist.any_weighted_mean_sparse,
+)
+
+_sample_only_storages = {_core.storage.mean, _core.storage.mean_sparse}
+_mean_storages = {
+    _core.storage.mean,
+    _core.storage.weighted_mean,
+    _core.storage.mean_sparse,
+    _core.storage.weighted_mean_sparse,
+}
+# Storages that track the variance of a weighted fill
+_variance_storages = _mean_storages | {
+    _core.storage.weight,
+    _core.storage.weight_sparse,
 }
 
 # Tuple form of ``_histograms`` for fast isinstance checks. The set above is
@@ -616,7 +641,12 @@ class Histogram(typing.Generic[S]):
 
     @typing.overload
     def view(
-        self: Histogram[bhs.DoubleSparse], flow: bool = False
+        self: Histogram[bhs.DoubleSparse]
+        | Histogram[bhs.Int64Sparse]
+        | Histogram[bhs.WeightSparse]
+        | Histogram[bhs.MeanSparse]
+        | Histogram[bhs.WeightedMeanSparse],
+        flow: bool = False,
     ) -> typing.NoReturn: ...
 
     @typing.overload
@@ -646,7 +676,7 @@ class Histogram(typing.Generic[S]):
         growth axis, a fill that grows an axis moves the data, and the view
         then points at freed memory. Take a copy before such a fill.
 
-        Sparse storage (:class:`~boost_histogram.storage.DoubleSparse`) does not
+        Sparse storage (:class:`~boost_histogram.storage.DoubleSparse` etc.) does not
         support this, since there is no dense buffer to view into (``np.asarray``
         raises for the same reason); use :meth:`to_coo` to read the filled cells,
         or :meth:`values` (and the other copying accessors) if an explicitly
@@ -654,7 +684,7 @@ class Histogram(typing.Generic[S]):
         """
         return _to_view(self._hist.view(flow))
 
-    def _densify(self, flow: bool = False) -> np.typing.NDArray[np.float64]:
+    def _densify(self, flow: bool = False) -> Any:
         """
         Build a dense array of values from sparse (COO) storage. Unlike
         :meth:`view`, this is a freshly allocated copy, so writing to it does not
@@ -666,11 +696,11 @@ class Histogram(typing.Generic[S]):
             + (int(ax.traits.underflow) + int(ax.traits.overflow) if flow else 0)
             for ax in self.axes
         )
-        arr = np.zeros(shape, dtype=np.float64)
         indices, values = self.to_coo(flow=flow)
+        arr = np.zeros(shape, dtype=values.dtype)
         if values.size:
             arr[indices] = values
-        return arr
+        return _to_view(arr)
 
     def _view_or_dense(self, flow: bool) -> Any:
         """
@@ -678,13 +708,13 @@ class Histogram(typing.Generic[S]):
         raising. Used by the copying accessors (:meth:`values` etc.) so they keep
         working for sparse histograms, while :meth:`view` stays buffer-only.
         """
-        if isinstance(self._hist, _core.hist.any_double_sparse):
+        if isinstance(self._hist, _sparse_histogram_types):
             return self._densify(flow)
         return self.view(flow)
 
     def to_coo(
         self, flow: bool = False
-    ) -> tuple[tuple[np.typing.NDArray[np.intp], ...], np.typing.NDArray[np.float64]]:
+    ) -> tuple[tuple[np.typing.NDArray[np.intp], ...], np.typing.NDArray[Any]]:
         """
         Return the filled cells of a sparse histogram in coordinate (COO) form.
 
@@ -692,17 +722,19 @@ class Histogram(typing.Generic[S]):
         tuple ``(indices, values)`` where ``indices`` is a tuple of per-axis
         index arrays (one per dimension, in the style of :func:`numpy.nonzero`,
         so it can be used directly as a fancy index) and ``values`` is the array
-        of corresponding cell values. Only filled cells are returned.
+        of corresponding cell values (a record view such as
+        :class:`~boost_histogram.view.WeightedSumView` for an accumulator
+        storage). Only filled cells are returned.
 
         :param flow: If True, include flow bins, with indices running over the
             with-flow grid (underflow at 0); if False (default), flow cells are
             dropped and indices run ``0..size-1`` per axis.
         """
-        if not isinstance(self._hist, _core.hist.any_double_sparse):
+        if not isinstance(self._hist, _sparse_histogram_types):
             msg = "to_coo() is only available for sparse storage; use view() instead"
             raise TypeError(msg)
-        indices, values = self._hist._to_coo(flow)
-        return tuple(indices), values
+        indices, values = self._hist._to_coo(flow)  # type: ignore[attr-defined]
+        return tuple(indices), _to_view(values)
 
     def __array__(
         self,
@@ -910,18 +942,26 @@ class Histogram(typing.Generic[S]):
     @staticmethod
     def _as_double_cpp(cpp_hist: CppHistogram) -> CppHistogram:
         """
-        Return a Double-storage copy of an integer-storage (Int64/AtomicInt64)
-        C++ histogram, so that division produces floating-point results instead
+        Return a Double-storage copy of an integer-storage (Int64/AtomicInt64,
+        or DoubleSparse for Int64Sparse) C++ histogram, so that division produces floating-point results instead
         of truncating. Returns the input unchanged for storages that are already
         floating point or richer.
         """
+        cpp_axes = [cpp_hist.axis(i) for i in range(cpp_hist.rank())]
+        if isinstance(cpp_hist, _core.hist.any_int64_sparse):
+            sparse_hist = _core.hist.any_double_sparse(
+                cpp_axes, _core.storage.double_sparse()
+            )
+            indices, values = cpp_hist._to_coo(True)
+            sparse_hist._from_coo(indices, values.astype(np.float64), True)
+            return sparse_hist
+
         if cpp_hist._storage_type not in {
             _core.storage.int64,
             _core.storage.atomic_int64,
         }:
             return cpp_hist
 
-        cpp_axes = [cpp_hist.axis(i) for i in range(cpp_hist.rank())]
         new_hist = _core.hist.any_double(cpp_axes, _core.storage.double())
         new_hist.view(flow=True)[...] = cpp_hist.view(flow=True)
         return new_hist
@@ -988,7 +1028,7 @@ class Histogram(typing.Generic[S]):
             else:
                 msg = f"Wrong shape {other.shape}, expected {self.shape} or {self.axes.extent}"
                 raise ValueError(msg)
-        elif isinstance(self._hist, _core.hist.any_double_sparse):
+        elif isinstance(self._hist, _sparse_histogram_types):
             self._sparse_scalar_inplace_op(name, other)
         else:
             view = self.view(flow=True)
@@ -1013,10 +1053,8 @@ class Histogram(typing.Generic[S]):
             )
             raise TypeError(msg)
         indices, values = self._hist._to_coo(True)  # type: ignore[attr-defined]
-        if name in {"__itruediv__", "__idiv__"}:
-            values = values / other
-        else:  # __imul__
-            values = values * other
+        # The view applies the storage's own scaling rules (and refusals).
+        getattr(_to_view(values), name)(other)
         self._hist._from_coo(indices, values, True)  # type: ignore[attr-defined]
 
     # TODO: Marked as too complex by flake8. Should be factored out a bit.
@@ -1046,18 +1084,10 @@ class Histogram(typing.Generic[S]):
             yet, so such a fill raises instead.
         """
 
-        if self._hist._storage_type is _core.storage.mean:
+        if self._hist._storage_type in _sample_only_storages:
             mean_storage_sample_check(sample)
 
-        if (
-            self._hist._storage_type
-            not in {
-                _core.storage.weight,
-                _core.storage.mean,
-                _core.storage.weighted_mean,
-            }
-            and weight is not None
-        ):
+        if self._hist._storage_type not in _variance_storages and weight is not None:
             self._variance_known = False
 
         if self._hist._storage_type is _core.storage.multi_cell:
@@ -1094,10 +1124,7 @@ class Histogram(typing.Generic[S]):
                 self.axes = self._generate_axes_()
             return self
 
-        if self._hist._storage_type in {
-            _core.storage.mean,
-            _core.storage.weighted_mean,
-        }:
+        if self._hist._storage_type in _mean_storages:
             raise RuntimeError("Mean histograms do not support threaded filling")
 
         # If everything is scalar, there is only a single fill; threading would
@@ -1207,9 +1234,7 @@ class Histogram(typing.Generic[S]):
         # TODO check the terminal width and adjust the presentation
         # only use for 1D, fall back to repr for ND. Sparse storage also falls
         # back to repr, since the C++ rendering would iterate every (dense) bin.
-        if self._hist.rank() != 1 or isinstance(
-            self._hist, _core.hist.any_double_sparse
-        ):
+        if self._hist.rank() != 1 or isinstance(self._hist, _sparse_histogram_types):
             return repr(self)
         s = str(self._hist)
         # get rid of first line and last character
@@ -1568,6 +1593,7 @@ class Histogram(typing.Generic[S]):
         self: Histogram[bhs.Double]
         | Histogram[bhs.DoubleSparse]
         | Histogram[bhs.Int64]
+        | Histogram[bhs.Int64Sparse]
         | Histogram[bhs.AtomicInt64]
         | Histogram[bhs.Unlimited],
         flow: bool = False,
@@ -1577,13 +1603,20 @@ class Histogram(typing.Generic[S]):
     def sum(self: Histogram[bhs.MultiCell], flow: bool = False) -> list[float]: ...
 
     @typing.overload
-    def sum(self: Histogram[bhs.Weight], flow: bool = False) -> WeightedSum: ...
+    def sum(
+        self: Histogram[bhs.Weight] | Histogram[bhs.WeightSparse], flow: bool = False
+    ) -> WeightedSum: ...
 
     @typing.overload
-    def sum(self: Histogram[bhs.Mean], flow: bool = False) -> Mean: ...
+    def sum(
+        self: Histogram[bhs.Mean] | Histogram[bhs.MeanSparse], flow: bool = False
+    ) -> Mean: ...
 
     @typing.overload
-    def sum(self: Histogram[bhs.WeightedMean], flow: bool = False) -> WeightedMean: ...
+    def sum(
+        self: Histogram[bhs.WeightedMean] | Histogram[bhs.WeightedMeanSparse],
+        flow: bool = False,
+    ) -> WeightedMean: ...
 
     @typing.overload
     def sum(self, flow: bool = False) -> float | Accumulator | list[float]: ...
@@ -2124,16 +2157,16 @@ class Histogram(typing.Generic[S]):
 
         :return: Kind
         """
-        mean = self._hist._storage_type in {
-            _core.storage.mean,
-            _core.storage.weighted_mean,
-        }
+        mean = self._hist._storage_type in _mean_storages
 
         return Kind.MEAN if mean else Kind.COUNT
 
     @typing.overload
     def values(
-        self: Histogram[bhs.Int64] | Histogram[bhs.AtomicInt64], flow: bool = ...
+        self: Histogram[bhs.Int64]
+        | Histogram[bhs.AtomicInt64]
+        | Histogram[bhs.Int64Sparse],
+        flow: bool = ...,
     ) -> np.typing.NDArray[np.int64]: ...
 
     @typing.overload
@@ -2144,6 +2177,9 @@ class Histogram(typing.Generic[S]):
         | Histogram[bhs.Weight]
         | Histogram[bhs.Mean]
         | Histogram[bhs.WeightedMean]
+        | Histogram[bhs.WeightSparse]
+        | Histogram[bhs.MeanSparse]
+        | Histogram[bhs.WeightedMeanSparse]
         | Histogram[bhs.MultiCell],
         flow: bool = ...,
     ) -> np.typing.NDArray[np.float64]: ...
@@ -2177,7 +2213,10 @@ class Histogram(typing.Generic[S]):
 
     @typing.overload
     def variances(
-        self: Histogram[bhs.AtomicInt64] | Histogram[bhs.Int64], flow: bool = ...
+        self: Histogram[bhs.AtomicInt64]
+        | Histogram[bhs.Int64]
+        | Histogram[bhs.Int64Sparse],
+        flow: bool = ...,
     ) -> np.typing.NDArray[np.int64] | None: ...
 
     @typing.overload
@@ -2191,7 +2230,12 @@ class Histogram(typing.Generic[S]):
 
     @typing.overload
     def variances(
-        self: Histogram[bhs.Weight] | Histogram[bhs.Mean] | Histogram[bhs.WeightedMean],
+        self: Histogram[bhs.Weight]
+        | Histogram[bhs.Mean]
+        | Histogram[bhs.WeightedMean]
+        | Histogram[bhs.WeightSparse]
+        | Histogram[bhs.MeanSparse]
+        | Histogram[bhs.WeightedMeanSparse],
         flow: bool = ...,
     ) -> np.typing.NDArray[np.float64]: ...
 
@@ -2251,7 +2295,10 @@ class Histogram(typing.Generic[S]):
 
     @typing.overload
     def counts(
-        self: Histogram[bhs.Int64] | Histogram[bhs.AtomicInt64], flow: bool = ...
+        self: Histogram[bhs.Int64]
+        | Histogram[bhs.AtomicInt64]
+        | Histogram[bhs.Int64Sparse],
+        flow: bool = ...,
     ) -> np.typing.NDArray[np.int64]: ...
 
     @typing.overload
@@ -2262,6 +2309,9 @@ class Histogram(typing.Generic[S]):
         | Histogram[bhs.Weight]
         | Histogram[bhs.Mean]
         | Histogram[bhs.WeightedMean]
+        | Histogram[bhs.WeightSparse]
+        | Histogram[bhs.MeanSparse]
+        | Histogram[bhs.WeightedMeanSparse]
         | Histogram[bhs.MultiCell],
         flow: bool = ...,
     ) -> np.typing.NDArray[np.float64]: ...

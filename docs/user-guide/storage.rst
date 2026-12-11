@@ -129,8 +129,26 @@ Unsupported -- raises ``TypeError``:
    follow-up to support natively on sparse storage; for now, slice without
    collapsing the axis (``h[2:3, :]``) to stay sparse, or densify first.
 
-Only ``double`` sparse storage is available for now; accumulator-backed sparse
-storages (the equivalent of ``Weight``, ``Mean``, ...) are not available yet.
+Other sparse storages
+"""""""""""""""""""""
+
+Four more sparse storages have the same behavior, with the cell type of their
+dense equivalent:
+
+=========================  ====================
+Sparse storage             Dense equivalent
+=========================  ====================
+``Int64Sparse()``          ``Int64()``
+``WeightSparse()``         ``Weight()``
+``MeanSparse()``           ``Mean()``
+``WeightedMeanSparse()``   ``WeightedMean()``
+=========================  ====================
+
+The operators follow the dense equivalent. For example, the accumulator
+storages do not support ``h1 - h2``, and ``Int64Sparse`` becomes
+``DoubleSparse`` when you multiply or divide it by a float.
+:meth:`~boost_histogram.Histogram.to_coo` returns the cells of an accumulator
+storage as a record view (such as :class:`~boost_histogram.view.WeightedSumView`).
 
 Reading the filled cells
 """"""""""""""""""""""""
