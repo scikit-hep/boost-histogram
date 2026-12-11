@@ -711,3 +711,30 @@ def test_multi_cell_empty():
     h2.fill([-1], weight=[[1, 2]])
     assert h2.empty()
     assert not h2.empty(flow=True)
+
+
+@pytest.mark.parametrize("nelem", [1, 3])
+def test_multi_cell_growth_preserves_contents(nelem):
+    # Each new category resizes the storage; contents must survive the resize.
+    def make(categories):
+        return bh.Histogram(
+            bh.axis.StrCategory(categories, growth=True),
+            bh.axis.Regular(3, 0, 3),
+            storage=bh.storage.MultiCell(nelem),
+        )
+
+    categories = ["a", "b", "c", "a"]
+    values = [[0.5, 1.5, 2.5], [0.5, 2.5], [1.5], [0.5]]
+    # Cell k for fill value v holds 10**k * v
+    scales = 10.0 ** np.arange(nelem)
+
+    grown = make([])
+    predeclared = make(["a", "b", "c"])  # never resizes during fill
+    for category, xs in zip(categories, values, strict=True):
+        weight = np.asarray(xs)[:, None] * scales
+        grown.fill(category, xs, weight=weight)
+        predeclared.fill(category, xs, weight=weight)
+
+    assert grown.view(flow=True) == approx(predeclared.view(flow=True))
+    # Sum of all fill values is 9.5
+    assert grown.view().reshape(nelem, -1).sum(axis=1) == approx(9.5 * scales)

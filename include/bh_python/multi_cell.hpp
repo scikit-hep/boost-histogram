@@ -37,6 +37,10 @@ struct multi_cell_reference : public multi_cell_base<T, boost::span<T>> {
     // using boost::span<T>::span;
     using multi_cell_base<T, boost::span<T>>::multi_cell_base;
 
+    // Needed because the user-declared copy-assignment below deprecates the
+    // implicit copy constructor.
+    multi_cell_reference(const multi_cell_reference&) = default;
+
     void operator()(const boost::span<T> values) { operator+=(values); }
 
     void operator+=(const boost::span<T> values) {
@@ -62,6 +66,17 @@ struct multi_cell_reference : public multi_cell_base<T, boost::span<T>> {
         auto it = this->begin();
         for(const T& x : values)
             *it++ = x;
+        return *this;
+    }
+
+    // Write through, do not rebind: storage_grower moves cells with `*new = *old`.
+    // The implicit copy-assignment would rebind and win over the template above.
+    multi_cell_reference& operator=(const multi_cell_reference& values) {
+        if(values.size() != this->size())
+            throw std::range_error("size does not match for = ref");
+        if(values.data() == this->data())
+            return *this;
+        std::copy(values.begin(), values.end(), this->begin());
         return *this;
     }
 };
