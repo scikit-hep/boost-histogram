@@ -330,7 +330,8 @@ void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
         throw std::runtime_error("sparse: serialized key is outside the histogram");
 
     s.reset(size);
-    auto& map      = static_cast<map_type&>(s);
+    auto& map = static_cast<map_type&>(s);
+    map.reserve(static_cast<std::size_t>(keys.size()));
     const auto* vp = values.data();
     for(py::ssize_t i = 0; i < keys.size(); ++i, vp += width) {
         T cell;
