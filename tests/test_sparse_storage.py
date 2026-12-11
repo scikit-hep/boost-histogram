@@ -872,6 +872,7 @@ def test_unknown_variances_do_not_densify(storage, monkeypatch):
     assert h.variances(flow=True) is None
 
 
+@pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")
 def test_to_uhi_does_not_build_edges(monkeypatch):
     h = bh.Histogram(
         bh.axis.Regular(10**9, -1, 1),

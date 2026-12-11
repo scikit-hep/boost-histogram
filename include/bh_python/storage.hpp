@@ -279,6 +279,7 @@ void save(Archive& ar, const storage::sparse_storage<T>& s, unsigned /* version 
     static_assert(std::is_trivially_copyable<T>::value
                       && sizeof(T) % sizeof(scalar) == 0,
                   "sparse cell cannot be fast serialized");
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): T may be scalar
     constexpr auto width = static_cast<py::ssize_t>(sizeof(T) / sizeof(scalar));
 
     const auto& map = s.node_access();
@@ -301,8 +302,9 @@ void save(Archive& ar, const storage::sparse_storage<T>& s, unsigned /* version 
 
 template <class Archive, class T>
 void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
-    using scalar         = storage::sparse_scalar_t<T>;
-    using map_type       = std::unordered_map<std::size_t, T>;
+    using scalar   = storage::sparse_scalar_t<T>;
+    using map_type = std::unordered_map<std::size_t, T>;
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): T may be scalar
     constexpr auto width = static_cast<py::ssize_t>(sizeof(T) / sizeof(scalar));
 
     std::uint64_t logical_size = 0;
@@ -331,7 +333,7 @@ void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
     const auto* vp = values.data();
     for(py::ssize_t i = 0; i < keys.size(); ++i, vp += width) {
         T cell;
-        std::memcpy(&cell, vp, sizeof(T));
+        std::memcpy(static_cast<void*>(&cell), vp, sizeof(T));
         map.emplace(static_cast<std::size_t>(kp[i]), cell);
     }
 }

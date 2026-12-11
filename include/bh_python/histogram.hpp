@@ -593,17 +593,16 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
                                a_in;
                     },
                     a_in);
-            } else {
-                // command was not set for this axis; fill noop values and copy
-                // original axis
-                o.use_underflow_bin = AO::test(bh::axis::option::underflow);
-                o.use_overflow_bin  = AO::test(bh::axis::option::overflow);
-                o.merge             = 1;
-                o.begin.index       = 0;
-                o.end.index         = a_in.size();
-                o.reduced_end       = a_in.size();
-                return a_in;
             }
+            // command was not set for this axis; fill noop values and copy
+            // original axis
+            o.use_underflow_bin = AO::test(bh::axis::option::underflow);
+            o.use_overflow_bin  = AO::test(bh::axis::option::overflow);
+            o.merge             = 1;
+            o.begin.index       = 0;
+            o.end.index         = a_in.size();
+            o.reduced_end       = a_in.size();
+            return a_in;
         });
 
     auto result = bh::histogram<A, storage::sparse_storage<T>>(
