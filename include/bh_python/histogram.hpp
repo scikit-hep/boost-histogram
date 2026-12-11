@@ -360,26 +360,6 @@ bool histogram_equal(const bh::histogram<A, storage::sparse_storage<T>>& a,
 
 namespace detail {
 
-/// Merge ``scale * rhs`` into ``lhs``, touching only rhs's filled cells and
-/// erasing cells that cancel to zero so repeated ops don't grow the map.
-template <class T>
-void add_scaled_map(std::unordered_map<std::size_t, T>& lhs,
-                    const std::unordered_map<std::size_t, T>& rhs,
-                    T scale) {
-    for(const auto& kv : rhs) {
-        if(kv.second == T{})
-            continue;
-        const auto it = lhs.find(kv.first);
-        if(it == lhs.end()) {
-            lhs.emplace(kv.first, scale * kv.second);
-        } else {
-            it->second += scale * kv.second;
-            if(it->second == T{})
-                lhs.erase(it);
-        }
-    }
-}
-
 /// Unravel a flat sparse key into boost's signed per-axis indices (underflow at
 /// -1, overflow at size), the index space bh::histogram::at() expects.
 inline void unravel_signed(std::size_t lin,
@@ -418,26 +398,17 @@ void histogram_iadd(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
     lhs += rhs;
 }
 
-template <class A, class S>
-void histogram_isub(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
-    lhs -= rhs;
-}
-
-/// Sparse in-place add. The boost operator walks every logical cell and its
-/// map reference inserts explicit zeros, densifying the hash map — merge the
-/// filled cells instead. Differing growing axes are merged like boost does,
-/// but translating only the filled cells.
+/// Sparse in-place add. Boost only visits filled cells when the axes match,
+/// but its growing-axes merge walks the whole grid, so translate only the
+/// filled cells there instead.
 template <class A, class T>
 void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
                     const bh::histogram<A, storage::sparse_storage<T>>& rhs) {
-    using map_type    = std::unordered_map<std::size_t, T>;
     const auto& laxes = bh::unsafe_access::axes(lhs);
     const auto& raxes = bh::unsafe_access::axes(rhs);
-    const auto& rmap  = bh::unsafe_access::storage(rhs).node_access();
 
     if(bh::detail::axes_equal(laxes, raxes)) {
-        auto& lmap = static_cast<map_type&>(bh::unsafe_access::storage(lhs));
-        detail::add_scaled_map(lmap, rmap, T{1});
+        lhs += rhs;
         return;
     }
 
@@ -452,20 +423,6 @@ void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
     detail::add_translated_cells<hist_t, A, T>(merged, maxes, lhs);
     detail::add_translated_cells<hist_t, A, T>(merged, maxes, rhs);
     lhs = std::move(merged);
-}
-
-/// Sparse in-place subtract (axes must match, like the boost operator).
-template <class A, class T>
-void histogram_isub(bh::histogram<A, storage::sparse_storage<T>>& lhs,
-                    const bh::histogram<A, storage::sparse_storage<T>>& rhs) {
-    if(!bh::detail::axes_equal(bh::unsafe_access::axes(lhs),
-                               bh::unsafe_access::axes(rhs)))
-        throw std::invalid_argument("axes of histograms differ");
-
-    using map_type   = std::unordered_map<std::size_t, T>;
-    auto& lmap       = static_cast<map_type&>(bh::unsafe_access::storage(lhs));
-    const auto& rmap = bh::unsafe_access::storage(rhs).node_access();
-    detail::add_scaled_map(lmap, rmap, T{-1});
 }
 
 template <class A, class S>

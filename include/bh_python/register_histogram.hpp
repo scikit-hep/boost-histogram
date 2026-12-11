@@ -70,7 +70,7 @@ struct op_iadd {
 struct op_isub {
     template <class H>
     void operator()(H& a, const H& b) const {
-        histogram_isub(a, b);
+        a -= b;
     }
 };
 struct op_imul {

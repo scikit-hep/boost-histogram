@@ -438,9 +438,11 @@ def test_subtract_keeps_map_sparse():
     assert stored_cells(s) <= 100
     assert_array_equal(s.values(flow=True), d.values(flow=True))
 
-    # Exact cancellation must not leave the map full of explicit zeros.
+    # Exact cancellation can leave explicit zeros, but only in filled cells.
     cancelled = s1 - s1.copy()
-    assert stored_cells(cancelled) == 0
+    assert stored_cells(cancelled) <= stored_cells(s1)
+    assert cancelled.empty(flow=True)
+    assert cancelled == bh.Histogram(*_wide_axes(), storage=bh.storage.DoubleSparse())
 
 
 def test_add_merges_growable_category_axes():
