@@ -1078,3 +1078,182 @@ def test_to_numpy_upper_edge_nudge_direction():
         edges = h.to_numpy()[1]
         assert edges[-1] == np.nextafter(ax.edges[-1], -np.inf)
         assert edges[-1] < stop
+
+
+class TestAxisSlicing:
+    """Tests for UHI slicing on Axis objects (gh-281)."""
+
+    @pytest.mark.parametrize(
+        "ax",
+        [
+            bh.axis.Regular(10, 0, 10),
+            bh.axis.Regular(10, 0, 10, underflow=False, overflow=False),
+            bh.axis.Regular(10, 0, 10, growth=True),
+            bh.axis.Regular(10, 1, 100, transform=bh.axis.transform.log),
+            bh.axis.Regular(10, 0, 10, transform=bh.axis.transform.sqrt),
+            bh.axis.Regular(10, 0, 10, transform=bh.axis.transform.Pow(2)),
+            bh.axis.Variable([0, 1, 3, 6, 10, 15, 21]),
+            bh.axis.Integer(0, 10),
+            bh.axis.StrCategory(["a", "b", "c", "d", "e"]),
+            bh.axis.StrCategory(["a", "b", "c", "d", "e"], overflow=False),
+            bh.axis.IntCategory([10, 20, 30, 40, 50]),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "s",
+        [
+            slice(None),
+            slice(1, 4),
+            slice(2, None),
+            slice(None, 3),
+            slice(-3, None),
+            slice(None, -1),
+            slice(-4, -1),
+            slice(bh.underflow, bh.overflow),
+        ],
+    )
+    def test_matches_histogram_slice(self, ax, s):
+        expected = bh.Histogram(ax)[s].axes[0]
+        result = ax[s]
+        assert type(result) is type(expected)
+        assert result == expected
+        assert result.traits == expected.traits
+
+    def test_loc_slices(self):
+        reg = bh.axis.Regular(10, 0, 10)
+        assert (
+            reg[bh.loc(2) : bh.loc(8)]
+            == bh.Histogram(reg)[bh.loc(2) : bh.loc(8)].axes[0]
+        )
+        assert (
+            reg[bh.loc(2) + 1 : bh.loc(8) - 1]
+            == bh.Histogram(reg)[bh.loc(2) + 1 : bh.loc(8) - 1].axes[0]
+        )
+
+        cat = bh.axis.StrCategory(["a", "b", "c", "d"])
+        assert (
+            cat[bh.loc("b") : bh.loc("d")]
+            == bh.Histogram(cat)[bh.loc("b") : bh.loc("d")].axes[0]
+        )
+
+    @pytest.mark.parametrize(
+        "ax",
+        [
+            bh.axis.Regular(10, 0, 10),
+            bh.axis.Regular(10, 1, 100, transform=bh.axis.transform.log),
+            bh.axis.Regular(10, 0, 10, circular=True),
+            bh.axis.Variable([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        ],
+    )
+    def test_rebin_factor(self, ax):
+        assert ax[:: bh.rebin(2)] == bh.Histogram(ax)[:: bh.rebin(2)].axes[0]
+        assert ax[bh.rebin(2)] == bh.Histogram(ax)[bh.rebin(2)].axes[0]
+        if not ax.traits.circular:
+            assert (
+                ax[1 : 7 : bh.rebin(2)] == bh.Histogram(ax)[1 : 7 : bh.rebin(2)].axes[0]
+            )
+
+    def test_rebin_groups_edges_axis(self):
+        ax = bh.axis.Regular(10, 0, 10, metadata="x")
+        for step in [
+            bh.rebin(groups=[2, 3, 5]),
+            bh.rebin(edges=[0, 2, 5, 10]),
+            bh.rebin(bh.axis.Variable([0, 3, 10])),
+        ]:
+            assert ax[::step] == bh.Histogram(ax)[::step].axes[0]
+            assert ax[step] == bh.Histogram(ax)[step].axes[0]
+
+        assert (
+            ax[1 : 7 : bh.rebin(groups=[2, 4])]
+            == bh.Histogram(ax)[1 : 7 : bh.rebin(groups=[2, 4])].axes[0]
+        )
+
+        cat = bh.axis.StrCategory(["a", "b", "c", "d"])
+        rebin_cat = bh.rebin(groups=[2, 2], axis=bh.axis.StrCategory(["ab", "cd"]))
+        assert cat[::rebin_cat] == bh.Histogram(cat)[::rebin_cat].axes[0]
+        assert cat[rebin_cat] == bh.Histogram(cat)[rebin_cat].axes[0]
+
+    def test_boolean_and_empty_category(self):
+        b = bh.axis.Boolean()
+        assert b[:] == bh.Histogram(b)[:].axes[0]
+        assert b[:1] == bh.Histogram(b)[:1].axes[0]
+        assert b[1:] == bh.Histogram(b)[1:].axes[0]
+
+        empty = bh.axis.StrCategory([], growth=True)
+        assert empty[:] == bh.Histogram(empty)[:].axes[0]
+
+    def test_metadata_copied_independently(self):
+        ax = bh.axis.Regular(10, 0, 10, metadata="label")
+        ax.extra = 42
+
+        sliced = ax[1:5]
+        assert sliced.metadata == "label"
+        assert sliced.extra == 42
+        sliced.extra = 99
+        assert ax.extra == 42
+
+        rebinned = ax[:: bh.rebin(groups=[2, 3, 5])]
+        assert rebinned.metadata == "label"
+        assert rebinned.extra == 42
+        rebinned.extra = 100
+        assert ax.extra == 42
+
+    def test_subclass_family_preserved(self):
+        family = object()
+
+        class MyRegular(bh.axis.Regular, family=family):
+            __slots__ = ()
+
+        class MyVariable(bh.axis.Variable, family=family):
+            __slots__ = ()
+
+        class MyPow(bh.axis.transform.Pow, family=family):
+            pass
+
+        ax = MyRegular(10, 0, 10, transform=MyPow(2), metadata="custom")
+        sliced = ax[1:5]
+        assert type(sliced) is MyRegular
+        assert type(sliced.transform) is MyPow
+        assert sliced.metadata == "custom"
+
+        rebinned = ax[:: bh.rebin(groups=[2, 3, 5])]
+        assert type(rebinned) is MyVariable
+        assert rebinned.metadata == "custom"
+
+    def test_errors(self):
+        ax = bh.axis.Regular(10, 0, 10)
+
+        with pytest.raises(IndexError, match="Cannot sum an axis"):
+            _ = ax[bh.sum]
+        with pytest.raises(IndexError, match="Cannot sum an axis"):
+            _ = ax[:: bh.sum]
+        with pytest.raises(IndexError, match="Cannot sum an axis"):
+            _ = ax[1 : 4 : bh.sum]
+
+        with pytest.raises(IndexError, match="selects no bins"):
+            _ = ax[2:2]
+        with pytest.raises(IndexError, match="selects no bins"):
+            _ = ax[5:2]
+
+        with pytest.raises(IndexError, match="third argument"):
+            _ = ax[1:4:2]
+
+        with pytest.raises(TypeError, match="slice in a slice"):
+            _ = ax[slice(1, 2) :]
+
+        with pytest.raises(TypeError):
+            _ = ax["bad"]
+        with pytest.raises(TypeError):
+            _ = ax[1.5]
+
+        circ = bh.axis.Regular(10, 0, 10, circular=True)
+        with pytest.raises(ValueError, match="circular"):
+            _ = circ[1:4]
+
+        int_ax = bh.axis.Integer(0, 10)
+        with pytest.raises(ValueError, match="merge"):
+            _ = int_ax[:: bh.rebin(2)]
+
+        cat_ax = bh.axis.StrCategory(["a", "b", "c", "d"])
+        with pytest.raises(ValueError, match="merge"):
+            _ = cat_ax[:: bh.rebin(2)]
