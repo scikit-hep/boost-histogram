@@ -589,6 +589,14 @@ class TestVariable(Axis):
         assert a.centers == approx([0.5, 2])
         assert a.widths == approx([1, 2])
 
+    def test_circular_value(self):
+        # boostorg/histogram#438: fractional indices past the end were wrong
+        a = bh.axis.Variable([1, 2, 5, 8], circular=True)
+        assert a.value(0.5) == approx(1.5)
+        assert a.value(3.5) == approx(8.5)
+        assert a.value(5.5) == approx(13.5)
+        assert a.value(-1) == approx(-2)
+
 
 class TestInteger:
     def test_init(self):
