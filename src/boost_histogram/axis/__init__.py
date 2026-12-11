@@ -13,11 +13,14 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import partial
 from typing import (
+    TYPE_CHECKING,
     Any,
     ClassVar,
     Literal,
     Self,
+    SupportsIndex,
     TypedDict,
+    overload,
 )
 
 import numpy as np  # pylint: disable=unused-import
@@ -28,6 +31,9 @@ from .._core import axis as ca
 from .._utils import cast, register
 from . import transform
 from .transform import AxisTransform
+
+if TYPE_CHECKING:
+    from ..typing import RebinProtocol
 
 __all__ = [
     "ArrayTuple",
@@ -292,24 +298,61 @@ class Axis:
         """
         return self._ax.extent  # type: ignore[no-any-return]
 
-    def __getitem__(self, i: AxCallOrInt) -> int | str | tuple[float, float]:
+    def _slice(self, item: slice) -> Axis:
+        if item.step is sum:
+            msg = "Cannot sum an axis"
+            raise IndexError(msg)
+        hist = boost_histogram.Histogram(
+            self, storage=boost_histogram.storage.Unlimited()
+        )
+        sliced = hist[item]
+        assert isinstance(sliced, boost_histogram.Histogram)
+        return cast(self, sliced._hist.axis(0), Axis)
+
+    @overload
+    def __getitem__(self, i: AxCallOrInt) -> int | str | tuple[float, float]: ...
+
+    @overload
+    def __getitem__(self, i: slice | RebinProtocol) -> Axis: ...
+
+    def __getitem__(self, i: object) -> int | str | tuple[float, float] | Axis:
         """
-        Access a bin, using normal Python syntax for wraparound.
+        Access a bin or slice an axis, using normal Python and UHI syntax.
         """
+        if i is sum:
+            msg = "Cannot sum an axis"
+            raise IndexError(msg)
+
+        if isinstance(i, slice):
+            return self._slice(i)
+
+        if hasattr(i, "factor") or hasattr(i, "axis_mapping"):
+            return self._slice(slice(None, None, i))
+
         # UHI support
         if callable(i):
-            i = i(self)
-        else:
+            res = i(self)
+            if not isinstance(res, SupportsIndex):
+                msg = f"Axis locator must return an integer index, got {type(res).__name__}"
+                raise TypeError(msg)
+            return self.bin(res.__index__())
+
+        if isinstance(i, SupportsIndex):
+            idx = i.__index__()
             size: int = self._ax.size
-            requested = i
-            if i < 0:
-                i += size
-            if i < 0 or i >= size:
+            requested = idx
+            if idx < 0:
+                idx += size
+            if idx < 0 or idx >= size:
                 raise IndexError(
                     f"Out of range access, {requested} is out of range for axis with size {size}"
                 )
-        assert not callable(i)
-        return self.bin(i)
+            return self.bin(idx)
+
+        msg = (
+            f"Axis index must be an integer, slice, or locator, got {type(i).__name__}"
+        )
+        raise TypeError(msg)
 
     @property
     def edges(self) -> np.typing.NDArray[Any]:
