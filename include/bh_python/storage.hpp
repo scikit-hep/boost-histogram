@@ -17,11 +17,12 @@
 #include <boost/histogram/unlimited_storage.hpp>
 
 #include <algorithm>
+#include <boost/unordered/unordered_flat_map.hpp>
+
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 namespace storage {
@@ -29,7 +30,10 @@ namespace storage {
 // Sparse storage only allocates cells that are actually filled, by keeping them
 // in a hash map keyed on the (flattened) bin index.
 template <typename T>
-using sparse_storage = bh::storage_adaptor<std::unordered_map<std::size_t, T>>;
+using sparse_map = boost::unordered_flat_map<std::size_t, T>;
+
+template <typename T>
+using sparse_storage = bh::storage_adaptor<sparse_map<T>>;
 
 // Names match Python names
 using int64                = bh::dense_storage<int64_t>;
@@ -134,20 +138,17 @@ namespace detail {
 
 template <>
 template <class... Ts>
-auto map_impl<std::unordered_map<std::size_t, ::accumulators::mean<double>>>::
-    reference::operator()(const Ts&... args)
-        -> decltype(std::declval<value_type>()(args...)) {
-    using map_type = std::unordered_map<std::size_t, ::accumulators::mean<double>>;
+auto map_impl<::storage::sparse_map<::accumulators::mean<double>>>::reference::
+operator()(const Ts&... args) -> decltype(std::declval<value_type>()(args...)) {
+    using map_type = ::storage::sparse_map<::accumulators::mean<double>>;
     return static_cast<map_type&>(*map)[idx](args...);
 }
 
 template <>
 template <class... Ts>
-auto map_impl<std::unordered_map<std::size_t, ::accumulators::weighted_mean<double>>>::
-    reference::operator()(const Ts&... args)
-        -> decltype(std::declval<value_type>()(args...)) {
-    using map_type
-        = std::unordered_map<std::size_t, ::accumulators::weighted_mean<double>>;
+auto map_impl<::storage::sparse_map<::accumulators::weighted_mean<double>>>::reference::
+operator()(const Ts&... args) -> decltype(std::declval<value_type>()(args...)) {
+    using map_type = ::storage::sparse_map<::accumulators::weighted_mean<double>>;
     return static_cast<map_type&>(*map)[idx](args...);
 }
 
@@ -303,7 +304,7 @@ void save(Archive& ar, const storage::sparse_storage<T>& s, unsigned /* version 
 template <class Archive, class T>
 void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
     using scalar   = storage::sparse_scalar_t<T>;
-    using map_type = std::unordered_map<std::size_t, T>;
+    using map_type = ::storage::sparse_map<T>;
     // NOLINTNEXTLINE(bugprone-sizeof-expression): T may be scalar
     constexpr auto width = static_cast<py::ssize_t>(sizeof(T) / sizeof(scalar));
 

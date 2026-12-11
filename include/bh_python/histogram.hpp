@@ -29,7 +29,6 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 namespace pybind11 {
@@ -201,7 +200,7 @@ template <class Grower, class T>
 void grow_sparse(const Grower& grower,
                  storage::sparse_storage<T>& s,
                  const bh::axis::index_type* shifts) {
-    using map_type = std::unordered_map<std::size_t, T>;
+    using map_type = ::storage::sparse_map<T>;
 
     // Throws before the storage changes if the grown grid is too large.
     const auto layout = make_axis_layout(grower.axes_);
@@ -679,7 +678,7 @@ auto histogram_project(const bh::histogram<A, storage::sparse_storage<T>>& h,
     auto result = bh::histogram<A, storage::sparse_storage<T>>(
         std::move(axes), storage::sparse_storage<T>());
 
-    using map_type    = std::unordered_map<std::size_t, T>;
+    using map_type    = ::storage::sparse_map<T>;
     const auto& map   = bh::unsafe_access::storage(h).node_access();
     auto& out_map     = static_cast<map_type&>(bh::unsafe_access::storage(result));
     const auto layout = detail::make_axis_layout(old_axes);
