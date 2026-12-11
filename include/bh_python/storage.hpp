@@ -315,9 +315,19 @@ void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
         throw std::runtime_error(
             "sparse: serialized keys and values have different lengths");
 
-    s.reset(static_cast<std::size_t>(logical_size));
-    auto& map      = static_cast<map_type&>(s);
+    // A pickle from a 64-bit host can address more bins than this one can.
+    const auto size = static_cast<std::size_t>(logical_size);
+    if(static_cast<std::uint64_t>(size) != logical_size)
+        throw std::overflow_error(
+            "sparse: serialized histogram has too many bins for this platform");
     const auto* kp = keys.data();
+    if(std::any_of(kp, kp + keys.size(), [logical_size](std::uint64_t key) {
+           return key >= logical_size;
+       }))
+        throw std::runtime_error("sparse: serialized key is outside the histogram");
+
+    s.reset(size);
+    auto& map      = static_cast<map_type&>(s);
     const auto* vp = values.data();
     for(py::ssize_t i = 0; i < keys.size(); ++i, vp += width) {
         T cell;

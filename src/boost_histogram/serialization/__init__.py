@@ -104,20 +104,15 @@ def to_uhi(
     if not keep_storage:
         data["storage"] = {"type": storage_type_str}
     elif is_sparse:
-        # Sparse storage has no dense view; serialize only the filled cells (COO),
-        # with flow so the round-trip is exact. This encoding is boost-histogram
-        # specific (other UHI consumers will not understand "sparse").
+        # Sparse storage has no dense view; write the filled cells in the UHI
+        # sparse form. UHI indices include the flow bins.
         idx_tuple, values = h.to_coo(flow=True)
-        indices = (
+        index = (
             np.stack(idx_tuple)
             if idx_tuple
             else np.empty((0, values.shape[0]), dtype=np.intp)
         )
-        data["storage"] = {
-            **_storage_to_dict(storage_obj, values),
-            "sparse": True,
-            "indices": indices,
-        }
+        data["storage"] = {**_storage_to_dict(storage_obj, values), "index": index}
     else:
         data["storage"] = _storage_to_dict(storage_obj, h.view(flow=True))
     # _variance_known is internal Histogram state, not user metadata
@@ -141,8 +136,8 @@ def from_uhi(data: dict[str, Any], /) -> histogram.Histogram[Any]:
 
     # Sparse storage is stored as COO (filled cells only) and cannot go through
     # the dense view-based reconstruction below. Scatter the cells back directly.
-    if storage_data.get("sparse"):
-        indices = np.asarray(storage_data["indices"], dtype=np.intp)
+    if "index" in storage_data:
+        indices = np.asarray(storage_data["index"], dtype=np.intp)
         n_cells = len(storage_data["values"])
         # JSON round-trips can collapse a zero-length 2D array to 1D; restore it.
         if indices.ndim == 1:

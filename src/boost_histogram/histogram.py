@@ -698,8 +698,11 @@ class Histogram(typing.Generic[S]):
         )
         indices, values = self.to_coo(flow=flow)
         arr = np.zeros(shape, dtype=values.dtype)
-        if values.size:
+        if indices:
             arr[indices] = values
+        elif values.size:
+            # A rank-zero histogram has one cell and no index arrays.
+            arr[...] = np.asarray(values).reshape(())
         return _to_view(arr)
 
     def _view_or_dense(self, flow: bool) -> Any:
@@ -909,12 +912,11 @@ class Histogram(typing.Generic[S]):
         # Division should produce floating-point results, so promote integer
         # storages to Double. Histogram/histogram division in C++ requires both
         # operands to share a storage, so the divisor is promoted to match.
-        self._convert_int_storage_to_double()
         if isinstance(other, Histogram):
             other = self._as_double_cpp(other._hist)  # type: ignore[assignment]
         elif isinstance(other, _histogram_types):
             other = self._as_double_cpp(other)  # type: ignore[assignment]
-        return self._compute_inplace_op("__itruediv__", other)
+        return self._promoted_inplace_op("__itruediv__", other)
 
     def __rtruediv__(self, other: np.typing.NDArray[Any] | float) -> Self:
         # Division is not commutative, so unlike __rmul__ this cannot defer to
@@ -936,8 +938,25 @@ class Histogram(typing.Generic[S]):
         if not isinstance(other, (Histogram, *_histogram_types)) and not np.issubdtype(
             np.asarray(other).dtype, np.integer
         ):
-            self._convert_int_storage_to_double()
+            return self._promoted_inplace_op("__imul__", other)
         return self._compute_inplace_op("__imul__", other)
+
+    def _promoted_inplace_op(
+        self, name: str, other: Histogram[S] | np.typing.NDArray[Any] | float
+    ) -> Self:
+        """
+        Run an in-place operation on the floating-point promotion of an integer
+        storage. A failed operation keeps the original storage.
+        """
+        original = self._hist
+        self._convert_int_storage_to_double()
+        try:
+            return self._compute_inplace_op(name, other)
+        except Exception:
+            if self._hist is not original:
+                self._hist = original
+                self.axes = self._generate_axes_()
+            raise
 
     @staticmethod
     def _as_double_cpp(cpp_hist: CppHistogram) -> CppHistogram:
@@ -947,6 +966,14 @@ class Histogram(typing.Generic[S]):
         of truncating. Returns the input unchanged for storages that are already
         floating point or richer.
         """
+        # Return before axis(), which adds a keep-alive reference on each call.
+        if cpp_hist._storage_type not in {
+            _core.storage.int64,
+            _core.storage.atomic_int64,
+            _core.storage.int64_sparse,
+        }:
+            return cpp_hist
+
         cpp_axes = [cpp_hist.axis(i) for i in range(cpp_hist.rank())]
         if isinstance(cpp_hist, _core.hist.any_int64_sparse):
             sparse_hist = _core.hist.any_double_sparse(
@@ -955,12 +982,6 @@ class Histogram(typing.Generic[S]):
             indices, values = cpp_hist._to_coo(True)
             sparse_hist._from_coo(indices, values.astype(np.float64), True)
             return sparse_hist
-
-        if cpp_hist._storage_type not in {
-            _core.storage.int64,
-            _core.storage.atomic_int64,
-        }:
-            return cpp_hist
 
         new_hist = _core.hist.any_double(cpp_axes, _core.storage.double())
         new_hist.view(flow=True)[...] = cpp_hist.view(flow=True)
@@ -1052,6 +1073,19 @@ class Histogram(typing.Generic[S]):
                 "fill every cell. Densify with .values() or use a dense storage."
             )
             raise TypeError(msg)
+        # Only the stored cells change, so the scalar must keep an empty cell
+        # at zero (not x / 0, x * inf or x * nan).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            zero = np.float64(0)
+            empty = zero * other if name == "__imul__" else zero / other
+        if not np.all(empty == 0):
+            symbol = _INPLACE_OP_SYMBOLS[name]
+            msg = (
+                f"Sparse storage does not support {symbol!r} with {other!r}; the "
+                "empty cells would not stay zero. Densify with .values() or use "
+                "a dense storage."
+            )
+            raise ValueError(msg)
         indices, values = self._hist._to_coo(True)  # type: ignore[attr-defined]
         # The view applies the storage's own scaling rules (and refusals).
         getattr(_to_view(values), name)(other)
@@ -2270,9 +2304,16 @@ class Histogram(typing.Generic[S]):
         :return: "np.typing.NDArray[Any]"[np.float64]
         """
 
+        # Checked first, so that an unknown variance does not densify sparse storage.
+        if (
+            not self._variance_known
+            and self._hist._storage_type not in _variance_storages
+        ):
+            return None
+
         view: Any = self._view_or_dense(flow)
         if len(view.dtype) == 0:
-            return view if self._variance_known else None
+            return view  # type: ignore[no-any-return]
 
         if hasattr(view, "sum_of_weights"):
             valid = view.sum_of_weights**2 > view.sum_of_weights_squared

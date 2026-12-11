@@ -29,6 +29,14 @@ _SPARSE_STORAGES = (
     storage.WeightedMeanSparse,
 )
 
+_SPARSE_BY_TYPE: dict[str, type[storage.Storage]] = {
+    "int": storage.Int64Sparse,
+    "double": storage.DoubleSparse,
+    "weighted": storage.WeightSparse,
+    "mean": storage.MeanSparse,
+    "weighted_mean": storage.WeightedMeanSparse,
+}
+
 # Storages that UHI cannot tell apart from a plain one; restored by name from
 # the writer_info.
 _EXACT_STORAGES: dict[str, type[storage.Storage]] = {
@@ -142,10 +150,16 @@ def _storage_from_dict(
             data.get("writer_info", {}).get("boost-histogram", {}).get("orig_type", "")
         )
 
+    storage_type = data["type"]
+    # UHI marks sparse storage with an index array
+    if "index" in data:
+        if storage_type not in _SPARSE_BY_TYPE:
+            raise TypeError(f"Unsupported sparse storage type: {storage_type}")
+        return _SPARSE_BY_TYPE[storage_type]()
+
     if orig_type in _EXACT_STORAGES:
         return _EXACT_STORAGES[orig_type]()
 
-    storage_type = data["type"]
     if storage_type == "int":
         return storage.Int64()
     if storage_type == "double":

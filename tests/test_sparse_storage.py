@@ -13,7 +13,7 @@ from numpy.testing import assert_array_equal
 
 import boost_histogram as bh
 from boost_histogram import _core
-from boost_histogram.serialization import from_uhi, to_uhi
+from boost_histogram.serialization import from_uhi, remove_writer_info, to_uhi
 
 
 def coo_dict(h):
@@ -226,7 +226,7 @@ def test_uhi_roundtrip_with_data():
 
     data = to_uhi(h)
     assert data["storage"]["type"] == "double"
-    assert data["storage"]["sparse"] is True
+    assert "index" in data["storage"]
     assert data["writer_info"]["boost-histogram"]["storage_type"] == "DoubleSparse"
 
     h2 = from_uhi(data)
@@ -622,7 +622,7 @@ def test_all_sparse_copy_pickle(sparse_storage, dense_storage, w, s, copy_fn):
 def test_all_sparse_uhi_roundtrip(sparse_storage, dense_storage, w, s, through_json):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     data = to_uhi(sparse)
-    assert data["storage"]["sparse"] is True
+    assert "index" in data["storage"]
     assert data["storage"]["type"] == to_uhi(dense)["storage"]["type"]
     info = data["writer_info"]["boost-histogram"]
     assert info["storage_type"] == sparse_storage.__name__
@@ -702,3 +702,249 @@ def test_weight_sparse_threaded_fill():
     ref = bh.Histogram(axis, storage=bh.storage.Weight()).fill(x, weight=weight)
     np.testing.assert_allclose(h.values(), ref.values())
     np.testing.assert_allclose(h.variances(), ref.variances())
+
+
+def _no_edges(monkeypatch):
+    def edges(_self):
+        raise AssertionError("edges array was built")
+
+    monkeypatch.setattr(bh.axis.Axis, "edges", property(edges))
+
+
+def test_grid_too_large_for_keys_raises():
+    axes = [
+        bh.axis.Regular(1000, 0, 1, underflow=False, overflow=False) for _ in range(7)
+    ]
+    with pytest.raises(OverflowError):
+        bh.Histogram(*axes, storage=bh.storage.DoubleSparse())
+
+
+@pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")
+def test_growth_past_key_range_raises():
+    h = bh.Histogram(
+        bh.axis.Regular(2**30, 0, 1, underflow=False, overflow=False),
+        bh.axis.Regular(2**30, 0, 1, underflow=False, overflow=False),
+        bh.axis.IntCategory([], growth=True),
+        storage=bh.storage.DoubleSparse(),
+    )
+    h.fill([0.5] * 15, [0.5] * 15, np.arange(15))
+    assert h.sum() == 15
+    with pytest.raises(OverflowError):
+        h.fill(0.5, 0.5, 15)
+    with pytest.raises(OverflowError):
+        h.fill(0.5, 0.5, 0)
+
+
+@pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")
+def test_growth_remaps_filled_cells_only():
+    h = bh.Histogram(
+        bh.axis.Regular(10**6, 0, 1),
+        bh.axis.Regular(10**6, 0, 1),
+        bh.axis.StrCategory([], growth=True),
+        storage=bh.storage.DoubleSparse(),
+    )
+    h.fill(0.5, 0.5, "a")
+    h.fill(0.25, 0.75, "b")
+    h.fill([-1, 2], [0.5, 0.5], ["c", "a"])
+
+    indices, values = h.to_coo(flow=True)
+    got = {tuple(int(i[j]) for i in indices): float(v) for j, v in enumerate(values)}
+    assert got == {
+        (500001, 500001, 0): 1.0,
+        (250001, 750001, 1): 1.0,
+        (0, 500001, 2): 1.0,
+        (1000001, 500001, 0): 1.0,
+    }
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_growth_matches_dense(sparse_storage, dense_storage, w, s):
+    rng = np.random.default_rng(7)
+    hists = [
+        bh.Histogram(
+            bh.axis.Regular(4, 0, 4, growth=True),
+            bh.axis.Regular(3, 0, 3),
+            bh.axis.Integer(0, 2, growth=True),
+            bh.axis.IntCategory([], growth=True),
+            storage=storage(),
+        )
+        for storage in (sparse_storage, dense_storage)
+    ]
+    for scale in (1, 3, 6):
+        n = 40
+        x = rng.uniform(-scale, 4 + scale, n)
+        y = rng.uniform(-1, 4, n)
+        i = rng.integers(-scale, 2 + scale, n)
+        c = rng.integers(0, 2 * scale, n)
+        kwargs = {}
+        if w:
+            kwargs["weight"] = rng.uniform(0.5, 2, n)
+        if s:
+            kwargs["sample"] = rng.normal(size=n)
+        for h in hists:
+            h.fill(x, y, i, c, **kwargs)
+            h.fill(x[0] - 1, y[0], int(i[0]) + 1, 99 + scale, **kwargs_scalar(kwargs))
+        sparse, dense = hists
+        assert sparse.axes == dense.axes
+        _assert_matches_dense(sparse, dense)
+
+
+def kwargs_scalar(kwargs):
+    return {k: v[0] for k, v in kwargs.items()}
+
+
+def test_sum_is_compensated_like_dense():
+    h = bh.Histogram(bh.axis.Regular(3, 0, 3), storage=bh.storage.DoubleSparse())
+    h.fill([0.5, 1.5, 2.5], weight=[1e16, 1, -1e16])
+    assert h.sum() == 1.0
+
+
+def test_int64_sum_does_not_wrap():
+    h = bh.Histogram(bh.axis.Regular(2, 0, 2), storage=bh.storage.Int64Sparse())
+    h.fill([0.5, 1.5])
+    h *= 2**62
+    assert h.sum() == 2.0**63
+    assert isinstance(h.sum(), float)
+
+
+def test_scalar_mul_keeps_dense_refcount():
+    h = bh.Histogram(bh.axis.Regular(3, 0, 1))
+    before = sys.getrefcount(h._hist)
+    for _ in range(100):
+        h *= 1.0
+    assert sys.getrefcount(h._hist) - before < 10
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        lambda h: h / 0,
+        lambda h: h * np.inf,
+        lambda h: h * np.nan,
+        lambda h: h.__itruediv__(0),
+    ],
+)
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_scalar_that_fills_empty_cells_refused(sparse_storage, dense_storage, w, s, op):
+    sparse, _ = _storage_pair(sparse_storage, dense_storage, w, s)
+    expected = sparse.copy()
+    with pytest.raises(ValueError, match="empty"):
+        op(sparse)
+    assert sparse.storage_type is sparse_storage
+    assert sparse == expected
+
+
+def test_failed_division_keeps_integer_storage():
+    h = bh.Histogram(bh.axis.Regular(3, 0, 3), storage=bh.storage.Int64Sparse())
+    h.fill([0.5, 1.5])
+    with pytest.raises(TypeError):
+        h /= h
+    assert h.storage_type is bh.storage.Int64Sparse
+    assert h.axes[0] == bh.axis.Regular(3, 0, 3)
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_rank_zero_projection(sparse_storage, dense_storage, w, s):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    for flow in (False, True):
+        for name in ("values", "counts", "variances"):
+            got = getattr(sparse.project(), name)(flow=flow)
+            expected = getattr(dense.project(), name)(flow=flow)
+            if expected is None:
+                assert got is None
+                continue
+            assert got.shape == ()
+            assert got == pytest.approx(expected)
+    empty = bh.Histogram(storage=sparse_storage())
+    assert empty.values() == 0
+
+
+@pytest.mark.parametrize("storage", [bh.storage.DoubleSparse, bh.storage.Int64Sparse])
+def test_unknown_variances_do_not_densify(storage, monkeypatch):
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=storage())
+    h.fill([1.5], weight=[2])
+
+    def densify(_self, _flow=False):
+        raise AssertionError("densified")
+
+    monkeypatch.setattr(bh.Histogram, "_densify", densify)
+    assert h.variances() is None
+    assert h.variances(flow=True) is None
+
+
+def test_to_uhi_does_not_build_edges(monkeypatch):
+    h = bh.Histogram(
+        bh.axis.Regular(10**9, -1, 1),
+        bh.axis.Integer(-5, 10**9),
+        storage=bh.storage.DoubleSparse(),
+    )
+    h.fill(0.5, 3)
+    _no_edges(monkeypatch)
+    for keep_storage in (True, False):
+        axes = to_uhi(h, keep_storage=keep_storage)["axes"]
+        assert (axes[0]["lower"], axes[0]["upper"], axes[0]["bins"]) == (-1, 1, 10**9)
+        assert (axes[1]["lower"], axes[1]["upper"]) == (-5, 10**9)
+        assert isinstance(axes[0]["lower"], float)
+        assert isinstance(axes[1]["lower"], int)
+
+
+def test_integer_repr_does_not_build_edges(monkeypatch):
+    h = bh.Histogram(bh.axis.Integer(-5, 10**9), storage=bh.storage.DoubleSparse())
+    h.fill(3)
+    _no_edges(monkeypatch)
+    assert "Integer(-5, 1e+09)" in repr(h)
+    assert "Integer(-5, 1e+09)" in str(h)
+
+
+@pytest.mark.parametrize("flow", [True, False])
+def test_from_coo_rejects_out_of_range_coordinates(flow):
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.DoubleSparse())
+    limit = 7 if flow else 5
+    bad = [-1, limit]
+    if sys.maxsize > 2**32:
+        bad.append(2**32 + 1)
+    for coord in bad:
+        with pytest.raises(IndexError):
+            h._hist._from_coo(np.array([[1, coord]]), np.array([1.0, 1.0]), flow)
+        assert h.empty(flow=True)
+    h._hist._from_coo(np.array([[limit - 1]]), np.array([1.0]), flow)
+    assert h.sum(flow=True) == 1
+
+
+def test_pickle_rejects_keys_outside_grid():
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.DoubleSparse())
+    h.fill([1.5, 2.5])
+    state = list(h._hist.__getstate__())
+    assert state[-3] == 7
+    state[-2] = np.array([3, 7], dtype=np.uint64)
+    cpp = type(h._hist).__new__(type(h._hist))
+    with pytest.raises(RuntimeError, match="outside"):
+        cpp.__setstate__(tuple(state))
+
+
+def test_uhi_sparse_uses_standard_index_field():
+    uhi_io = pytest.importorskip("uhi.io")
+    h = bh.Histogram(
+        bh.axis.Regular(4, 0, 4),
+        bh.axis.IntCategory([1, 2]),
+        storage=bh.storage.DoubleSparse(),
+    )
+    h.fill([-1, 1.5, 1.5, 9], [1, 2, 2, 7])
+    data = to_uhi(h)
+    assert "sparse" not in data["storage"]
+    assert "indices" not in data["storage"]
+    assert data["storage"]["index"].shape == (2, 3)
+
+    dense = bh.Histogram(*h.axes, storage=bh.storage.Double())
+    dense.fill([-1, 1.5, 1.5, 9], [1, 2, 2, 7])
+    assert_array_equal(
+        uhi_io.from_sparse(data)["storage"]["values"], dense.view(flow=True)
+    )
+
+
+@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+def test_uhi_sparse_without_writer_info(sparse_storage, dense_storage, w, s):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    result = from_uhi(remove_writer_info(to_uhi(sparse), library=None))
+    assert result.storage_type is sparse_storage
+    _assert_matches_dense(result, from_uhi(to_uhi(dense)))

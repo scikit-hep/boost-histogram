@@ -103,14 +103,21 @@ Stays sparse (or returns a scalar) -- delegates to the C++ storage:
 * Adding and subtracting two histograms (``h1 + h2``, ``h1 - h2``) -- only the
   filled cells are merged, and differing growable axes are merged like they are
   for dense storage. Scalar ``*`` / ``/`` scale only the filled cells, so ``0``
-  stays ``0``.
-* ``copy``/``deepcopy``, pickling, and UHI serialization.
+  stays ``0``. A scalar that does not keep an empty cell at zero (``h / 0``,
+  ``h * np.inf``, ``h * np.nan``) raises ``ValueError``.
+* ``copy``/``deepcopy``, pickling, and UHI serialization. ``to_uhi`` writes the
+  standard UHI sparse form (an ``index`` array next to the value arrays), and
+  ``from_uhi`` reads that form into the matching sparse storage.
 
 Densifies into a fresh array (works, but allocates the full dense shape):
 
 * The copying accessors ``h.values()``, ``h.variances()``, ``h.counts()``. Only
   use these when the dense shape fits in memory; otherwise prefer
   :meth:`~boost_histogram.Histogram.to_coo`.
+
+The flattened bin index is the key of a cell, so the total number of bins
+(flow bins included) must fit in ``size_t``. A histogram that is too large, or
+a growing axis that makes it too large, raises ``OverflowError``.
 
 Unsupported -- raises ``TypeError``:
 

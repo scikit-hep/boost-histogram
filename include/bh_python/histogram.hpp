@@ -25,6 +25,10 @@
 #include <boost/histogram/unsafe_access.hpp>
 
 #include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -162,17 +166,81 @@ struct axis_layout {
     std::size_t underflow; // 1 if this axis has an underflow bin, else 0
 };
 
+/// Throws if a flat key cannot address every cell of the grid. Boost's own
+/// check misses a product that wraps more than once; two bins then share a key.
 template <class Axes>
 std::vector<axis_layout> make_axis_layout(const Axes& axes) {
     std::vector<axis_layout> layout;
-    bh::detail::for_each_axis(axes, [&layout](const auto& ax) {
+    std::size_t cells = 1;
+    bh::detail::for_each_axis(axes, [&layout, &cells](const auto& ax) {
         const bool has_underflow
             = bh::axis::traits::options(ax) & bh::axis::option::underflow;
-        layout.push_back({static_cast<std::size_t>(bh::axis::traits::extent(ax)),
+        const auto extent = static_cast<std::size_t>(bh::axis::traits::extent(ax));
+        if(extent != 0 && cells > std::numeric_limits<std::size_t>::max() / extent)
+            throw std::overflow_error(
+                "sparse storage cannot index this many bins on this platform");
+        cells *= extent;
+        layout.push_back({extent,
                           static_cast<std::size_t>(ax.size()),
                           has_underflow ? std::size_t{1} : std::size_t{0}});
     });
     return layout;
+}
+
+template <class Axes>
+void check_sparse_grid(const Axes& axes, std::true_type /* sparse */) {
+    make_axis_layout(axes);
+}
+
+template <class Axes>
+void check_sparse_grid(const Axes& /* axes */, std::false_type /* sparse */) {}
+
+/// Sparse replacement for bh::detail::storage_grower::apply, which visits
+/// every logical cell. Only the stored keys move to the grown grid.
+template <class Grower, class T>
+void grow_sparse(const Grower& grower,
+                 storage::sparse_storage<T>& s,
+                 const bh::axis::index_type* shifts) {
+    using map_type = std::unordered_map<std::size_t, T>;
+
+    // Throws before the storage changes if the grown grid is too large.
+    const auto layout = make_axis_layout(grower.axes_);
+    const auto rank   = layout.size();
+    auto& map         = static_cast<map_type&>(s);
+
+    map_type grown;
+    grown.reserve(map.size());
+    std::size_t cells = 1;
+    for(const auto& info : layout)
+        cells *= info.extent;
+
+    for(const auto& kv : map) {
+        std::size_t lin    = kv.first;
+        std::size_t out    = 0;
+        std::size_t stride = 1;
+        for(std::size_t ax = 0; ax < rank; ++ax) {
+            const auto& info = layout[ax];
+            const auto old_extent
+                = static_cast<std::size_t>(grower.data_[ax].old_extent);
+            const std::size_t idx = lin % old_extent;
+            lin /= old_extent;
+
+            const bool has_overflow = info.extent > info.underflow + info.size;
+            std::size_t pos         = 0;
+            if(info.underflow != 0 && idx == 0)
+                pos = 0;
+            else if(has_overflow && idx == old_extent - 1)
+                pos = info.extent - 1;
+            else
+                pos = idx + static_cast<std::size_t>(shifts[ax] > 0 ? shifts[ax] : 0);
+            out += pos * stride;
+            stride *= info.extent;
+        }
+        grown.emplace(out, kv.second);
+    }
+
+    s.reset(cells);
+    map = std::move(grown);
 }
 
 /// True if a flat sparse storage key addresses an in-range (non-flow) cell.
@@ -269,6 +337,20 @@ void histogram_from_coo(bh::histogram<A, storage::sparse_storage<T>>& h,
     const auto n = val.shape(0);
     if(ind.shape(1) != n)
         throw py::value_error("indices second dimension must match values length");
+
+    // Check before any write, and before a coordinate is narrowed to int.
+    for(std::size_t ax = 0; ax < rank; ++ax) {
+        const auto limit
+            = static_cast<py::ssize_t>(flow ? layout[ax].extent : layout[ax].size);
+        for(py::ssize_t j = 0; j < n; ++j) {
+            const py::ssize_t coord = ind(static_cast<py::ssize_t>(ax), j);
+            if(coord < 0 || coord >= limit)
+                throw py::index_error("COO index " + std::to_string(coord)
+                                      + " is out of range for axis "
+                                      + std::to_string(ax));
+        }
+    }
+
     std::vector<int> at_index(rank);
     for(py::ssize_t j = 0; j < n; ++j) {
         for(std::size_t ax = 0; ax < rank; ++ax) {
@@ -291,22 +373,28 @@ auto histogram_sum(const bh::histogram<A, S>& h, bool flow) {
 /// (hash lookup per cell), so bh::algorithm::sum would be O(dense size) — for
 /// the huge axis spaces sparse storage targets, that never finishes. Sum only
 /// the filled cells instead; flow=false unravels each key to skip flow cells.
+/// Arithmetic cells use the same compensated double sum as bh::algorithm::sum.
 template <class A, class T>
-T histogram_sum(const bh::histogram<A, storage::sparse_storage<T>>& h, bool flow) {
+auto histogram_sum(const bh::histogram<A, storage::sparse_storage<T>>& h, bool flow) {
+    using arithmetic = std::is_arithmetic<T>;
+    using term_t     = std::conditional_t<arithmetic::value, double, T>;
+    using sum_t
+        = std::conditional_t<arithmetic::value, bh::accumulators::sum<double>, T>;
+
     const auto& map = bh::unsafe_access::storage(h).node_access();
 
-    T total{};
+    sum_t total{};
     if(flow) {
         for(const auto& kv : map)
-            total += kv.second;
-        return total;
+            total += static_cast<term_t>(kv.second);
+        return static_cast<term_t>(total);
     }
 
     const auto layout = detail::make_axis_layout(bh::unsafe_access::axes(h));
     for(const auto& kv : map)
         if(detail::is_inner_cell(kv.first, layout))
-            total += kv.second;
-    return total;
+            total += static_cast<term_t>(kv.second);
+    return static_cast<term_t>(total);
 }
 
 template <class A, class S>
@@ -420,6 +508,7 @@ void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
         = hist_t(bh::detail::axes_transform(laxes, raxes, bh::detail::axis_merger{}),
                  storage::sparse_storage<T>());
     const auto& maxes = bh::unsafe_access::axes(merged);
+    detail::check_sparse_grid(maxes, std::true_type{});
     detail::add_translated_cells<hist_t, A, T>(merged, maxes, lhs);
     detail::add_translated_cells<hist_t, A, T>(merged, maxes, rhs);
     lhs = std::move(merged);
@@ -624,3 +713,49 @@ struct histogram_equal_fn {
         return histogram_equal(a, b);
     }
 };
+
+// Route axis growth of a sparse histogram to detail::grow_sparse. These must
+// come before the first fill of a sparse histogram is instantiated.
+namespace boost {
+namespace histogram {
+namespace detail {
+
+template <>
+template <>
+inline void storage_grower<vector_axis_variant>::apply(::storage::double_sparse& s,
+                                                       const axis::index_type* shifts) {
+    ::detail::grow_sparse(*this, s, shifts);
+}
+
+template <>
+template <>
+inline void storage_grower<vector_axis_variant>::apply(::storage::int64_sparse& s,
+                                                       const axis::index_type* shifts) {
+    ::detail::grow_sparse(*this, s, shifts);
+}
+
+template <>
+template <>
+inline void storage_grower<vector_axis_variant>::apply(::storage::weight_sparse& s,
+                                                       const axis::index_type* shifts) {
+    ::detail::grow_sparse(*this, s, shifts);
+}
+
+template <>
+template <>
+inline void storage_grower<vector_axis_variant>::apply(::storage::mean_sparse& s,
+                                                       const axis::index_type* shifts) {
+    ::detail::grow_sparse(*this, s, shifts);
+}
+
+template <>
+template <>
+inline void
+storage_grower<vector_axis_variant>::apply(::storage::weighted_mean_sparse& s,
+                                           const axis::index_type* shifts) {
+    ::detail::grow_sparse(*this, s, shifts);
+}
+
+} // namespace detail
+} // namespace histogram
+} // namespace boost

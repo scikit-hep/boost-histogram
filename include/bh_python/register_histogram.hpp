@@ -185,7 +185,12 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
     py::class_<histogram_t> hist(m, name, desc, py::buffer_protocol());
     def_buffer_ops(hist);
 
-    hist.def(py::init<const vector_axis_variant&, S>(), "axes"_a, "storage"_a = S())
+    hist.def(py::init([](const vector_axis_variant& axes, S storage) {
+                 detail::check_sparse_grid(axes, is_sparse_storage<S>{});
+                 return histogram_t(axes, std::move(storage));
+             }),
+             "axes"_a,
+             "storage"_a = S())
 
         .def_buffer(
             [](histogram_t& h) -> py::buffer_info { return make_buffer(h, false); })
