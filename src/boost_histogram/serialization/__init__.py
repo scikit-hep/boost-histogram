@@ -105,6 +105,9 @@ def to_uhi(
     }
     if not keep_storage:
         data["storage"] = {"type": storage_type_str}
+    elif is_sparse and not h.axes:
+        # UHI has no sparse form for rank zero; write the one cell as a scalar.
+        data["storage"] = _storage_to_dict(storage_obj, h._densify(flow=True))
     elif is_sparse:
         # Sparse storage has no dense view; write the filled cells in the UHI
         # sparse form. UHI indices include the flow bins.
@@ -124,21 +127,34 @@ def to_uhi(
 
 def from_uhi(data: dict[str, Any], /) -> histogram.Histogram[Any]:
     """Convert a dictionary to an Histogram."""
-    # One time use
-    axis = (_axis_from_dict(ax) for ax in data["axes"])
+    axes = [_axis_from_dict(ax) for ax in data["axes"]]
 
     storage_data = data["storage"]
     storage_ = _storage_from_dict(storage_data, data.get("writer_info", {}))
-    h = histogram.Histogram[Any](*axis, storage=storage_)
+    # Validate required keys per storage type before deciding to skip data loading
+    has_data_keys = _storage_has_data_keys(storage_data, storage_data["type"])
+    # Dense data needs dense storage, also if the writer was sparse (as after
+    # uhi.io.from_sparse). Rank zero has one cell and no sparse form.
+    if (
+        axes
+        and has_data_keys
+        and "index" not in storage_data
+        and isinstance(storage_, _SPARSE_STORAGES)
+    ):
+        storage_ = _storage_from_dict(storage_data)
+    h = histogram.Histogram[Any](*axes, storage=storage_)
     h.__dict__ = dict(data.get("metadata", {}))
     # Not part of the UHI schema; assume known unless the dict says otherwise
     h.__dict__.setdefault("_variance_known", True)
 
     # Sparse storage is stored as COO (filled cells only) and cannot go through
     # the dense view-based reconstruction below. Scatter the cells back directly.
-    if "index" in storage_data:
-        indices = np.asarray(storage_data["index"], dtype=np.intp)
-        n_cells = len(storage_data["values"])
+    if "index" in storage_data or (
+        has_data_keys and isinstance(h.storage, _SPARSE_STORAGES)
+    ):
+        # Without an index, this is the scalar cell of a rank zero histogram.
+        indices = np.asarray(storage_data.get("index", ()), dtype=np.intp)
+        n_cells = np.size(storage_data["values"])
         # JSON round-trips can collapse a zero-length 2D array to 1D; restore it.
         if indices.ndim == 1:
             indices = indices.reshape(len(h.axes), n_cells)
@@ -156,10 +172,7 @@ def from_uhi(data: dict[str, Any], /) -> histogram.Histogram[Any]:
         return h
 
     # Check if storage has data (if not, it's a structure-only histogram)
-    # Validate required keys per storage type before deciding to skip data loading
     storage_type = storage_data["type"]
-    has_data_keys = _storage_has_data_keys(storage_data, storage_type)
-
     if not has_data_keys:
         return h
 

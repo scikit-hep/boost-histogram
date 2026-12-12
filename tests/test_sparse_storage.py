@@ -991,6 +991,84 @@ def test_uhi_sparse_without_writer_info(sparse_storage, dense_storage, w, s):
     _assert_matches_dense(result, from_uhi(to_uhi(dense)))
 
 
+@all_sparse
+def test_uhi_densified_restores_dense(sparse_storage, dense_storage, w, s):
+    uhi_io = pytest.importorskip("uhi.io")
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    # from_sparse removes the index but keeps the sparse writer_info.
+    data = uhi_io.from_sparse(to_uhi(sparse))
+    assert "index" not in data["storage"]
+    result = from_uhi(data)
+    assert result.storage_type is dense_storage
+    _assert_matches_dense(result, from_uhi(to_uhi(dense)))
+
+
+@all_sparse
+@pytest.mark.parametrize("through_json", [False, True])
+def test_uhi_rank_zero(sparse_storage, dense_storage, w, s, through_json):
+    uhi_io = pytest.importorskip("uhi.io")
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    for h, expected in (
+        (sparse.project(), dense.project()),
+        (bh.Histogram(storage=sparse_storage()), bh.Histogram(storage=dense_storage())),
+    ):
+        data = to_uhi(h)
+        # UHI has no sparse form for rank zero; the cell is a scalar.
+        assert "index" not in data["storage"]
+        assert np.shape(data["storage"]["values"]) == ()
+        assert uhi_io.from_sparse(data) is data
+        if through_json:
+            data = json.loads(json.dumps(data, default=lambda x: x.tolist()))
+        result = from_uhi(data)
+        assert result.storage_type is sparse_storage
+        assert result.ndim == 0
+        _assert_matches_dense(result, from_uhi(to_uhi(expected)))
+
+
+@pytest.mark.parametrize(
+    "storage", [bh.storage.MeanSparse, bh.storage.WeightedMeanSparse]
+)
+@pytest.mark.parametrize(
+    ("x", "weight"),
+    [
+        pytest.param([0, 2, 1, 3], [10, 10, 1, -1], id="short"),
+        pytest.param(np.arange(45), [1, -1] * 20 + [10] * 5, id="long"),
+    ],
+)
+def test_mean_merge_with_cancelling_weights(storage, x, weight):
+    # The sum of weights is zero part way through the merge for some cell
+    # orders, and the hash order must not decide the result.
+    x = np.asarray(x)
+    weight = np.asarray(weight, dtype=float)
+    sample = x + 1.0
+    h = bh.Histogram(
+        bh.axis.Regular(len(x), 0, len(x)), bh.axis.Integer(0, 2), storage=storage()
+    )
+    for column in (0, 1):
+        h.fill(x + 0.5, column, weight=weight, sample=sample)
+
+    sum_w = weight.sum()
+    mean = (weight * sample).sum() / sum_w
+    denom = sum_w - 1
+    if storage is bh.storage.WeightedMeanSparse:
+        denom = sum_w - (weight**2).sum() / sum_w
+    variance = (weight * (sample - mean) ** 2).sum() / denom
+
+    column = h[:, 0:1:sum]
+    total = column.sum()
+    assert total.value == pytest.approx(mean)
+    assert total.variance == pytest.approx(variance)
+    for merged in (
+        h.project(1),
+        h[sum, :],
+        h[:: bh.rebin(len(x)), :],
+        column.project(),
+    ):
+        cells = merged.to_coo()[1]
+        assert cells.value == pytest.approx(mean)
+        assert cells.variance == pytest.approx(variance)
+
+
 def _best_time(make, run, repeat=3):
     """Shortest time of run(make()); make() is not timed."""
     best = float("inf")

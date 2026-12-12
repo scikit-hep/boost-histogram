@@ -270,6 +270,125 @@ inline bool unravel_signed(std::size_t lin,
     }
     return inner;
 }
+
+/// Inverse of unravel_signed.
+inline std::size_t ravel_signed(const std::vector<bh::axis::index_type>& idx,
+                                const std::vector<axis_layout>& layout) {
+    std::size_t lin    = 0;
+    std::size_t stride = 1;
+    for(std::size_t ax = 0; ax < layout.size(); ++ax) {
+        const auto& info = layout[ax];
+        lin += static_cast<std::size_t>(
+                   idx[ax] + static_cast<bh::axis::index_type>(info.underflow))
+               * stride;
+        stride *= info.extent;
+    }
+    return lin;
+}
+
+template <class T>
+struct is_mean : std::false_type {};
+template <class T>
+struct is_mean<accumulators::mean<T>> : std::true_type {};
+template <class T>
+struct is_mean<accumulators::weighted_mean<T>> : std::true_type {};
+
+template <class T>
+const T& mean_weight(const accumulators::mean<T>& m) {
+    return m.count;
+}
+
+template <class T>
+const T& mean_weight(const accumulators::weighted_mean<T>& m) {
+    return m.sum_of_weights;
+}
+
+/// First pass of merge_cells: `value` of dst holds the weighted sum of the means.
+template <class T>
+void add_mean_weights(accumulators::mean<T>& dst, const accumulators::mean<T>& src) {
+    dst.count += src.count;
+    dst.value += src.count * src.value;
+}
+
+template <class T>
+void add_mean_weights(accumulators::weighted_mean<T>& dst,
+                      const accumulators::weighted_mean<T>& src) {
+    dst.sum_of_weights += src.sum_of_weights;
+    dst.sum_of_weights_squared += src.sum_of_weights_squared;
+    dst.value += src.sum_of_weights * src.value;
+}
+
+/// Second pass of merge_cells: `value` of dst is the final mean.
+template <class T>
+void add_mean_deltas(accumulators::mean<T>& dst, const accumulators::mean<T>& src) {
+    const auto delta = src.value - dst.value;
+    dst._sum_of_deltas_squared
+        += src._sum_of_deltas_squared + src.count * delta * delta;
+}
+
+template <class T>
+void add_mean_deltas(accumulators::weighted_mean<T>& dst,
+                     const accumulators::weighted_mean<T>& src) {
+    const auto delta = src.value - dst.value;
+    dst._sum_of_weighted_deltas_squared
+        += src._sum_of_weighted_deltas_squared + src.sum_of_weights * delta * delta;
+}
+
+template <class D, class T>
+void add_cell(D& dst, const T& src) {
+    dst += src;
+}
+
+template <class T>
+void add_cell(bh::accumulators::sum<double>& dst, const T& src) {
+    dst += static_cast<double>(src);
+}
+
+template <class Map, class Target, class EachTarget>
+void merge_cells(const Map& map,
+                 Target&& target,
+                 EachTarget&& /* each_target */,
+                 std::false_type /* mean */) {
+    for(const auto& kv : map)
+        if(kv.second != typename Map::mapped_type{})
+            if(auto* dst = target(kv.first))
+                add_cell(*dst, kv.second);
+}
+
+template <class Map, class Target, class EachTarget>
+void merge_cells(const Map& map,
+                 Target&& target,
+                 EachTarget&& each_target,
+                 std::true_type /* mean */) {
+    // Like operator+=, ignore the cells without weight; their mean can be NaN.
+    for(const auto& kv : map)
+        if(mean_weight(kv.second) != 0)
+            if(auto* dst = target(kv.first))
+                add_mean_weights(*dst, kv.second);
+
+    each_target([](auto& cell) {
+        // Keep 0 if the weights and the weighted sum are both 0.
+        if(cell.value != 0)
+            cell.value /= mean_weight(cell);
+    });
+
+    for(const auto& kv : map)
+        if(mean_weight(kv.second) != 0)
+            if(auto* dst = target(kv.first))
+                add_mean_deltas(*dst, kv.second);
+}
+
+/// Add each filled cell of `map` to the cell that `target(key)` gives; nullptr
+/// skips the cell. `each_target(f)` must call f on every target cell.
+///
+/// operator+= of a mean divides by the running sum of weights. That sum can be
+/// zero part way through a merge of many cells when the total is not, and the
+/// hash order decides if it is. Thus the means merge in two passes: the
+/// weights and the mean, then the deltas from the final mean.
+template <class Map, class Target, class EachTarget>
+void merge_cells(const Map& map, Target&& target, EachTarget&& each_target) {
+    merge_cells(map, target, each_target, is_mean<typename Map::mapped_type>{});
+}
 } // namespace detail
 
 /// Extract the filled cells of a sparse histogram in COO form. Returns a tuple
@@ -396,9 +515,12 @@ auto histogram_sum(const bh::histogram<A, storage::sparse_storage<T>>& h, bool f
                              : detail::make_axis_layout(bh::unsafe_access::axes(h));
 
     sum_t total{};
-    for(const auto& kv : map)
-        if(flow || detail::is_inner_cell(kv.first, layout))
-            total += static_cast<term_t>(kv.second);
+    detail::merge_cells(
+        map,
+        [flow, &layout, &total](std::size_t key) {
+            return flow || detail::is_inner_cell(key, layout) ? &total : nullptr;
+        },
+        [&total](auto&& finish) { finish(total); });
     return static_cast<term_t>(total);
 }
 
@@ -638,17 +760,18 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
     auto result = bh::histogram<A, storage::sparse_storage<T>>(
         std::move(axes), storage::sparse_storage<T>());
 
-    const auto& map   = bh::unsafe_access::storage(h).node_access();
-    const auto layout = detail::make_axis_layout(old_axes);
-    const auto rank   = layout.size();
+    using map_type        = ::storage::sparse_map<T>;
+    const auto& map       = bh::unsafe_access::storage(h).node_access();
+    auto& out_map         = static_cast<map_type&>(bh::unsafe_access::storage(result));
+    const auto layout     = detail::make_axis_layout(old_axes);
+    const auto out_layout = detail::make_axis_layout(bh::unsafe_access::axes(result));
+    const auto rank       = layout.size();
 
     // Per-cell index transform copied from the bh::algorithm::reduce loop, with
     // the source index j unraveled from the flat key instead of indexed().
     std::vector<index_type> idx(rank);
-    for(const auto& kv : map) {
-        if(kv.second == T{})
-            continue;
-        detail::unravel_signed(kv.first, layout, idx);
+    const auto target = [&](std::size_t key) -> T* {
+        detail::unravel_signed(key, layout, idx);
         bool skip = false;
         auto o    = opts.begin();
         for(std::size_t ax = 0; ax < rank; ++ax, ++o) {
@@ -670,9 +793,12 @@ auto histogram_reduce(const bh::histogram<A, storage::sparse_storage<T>>& h,
             }
             idx[ax] = i;
         }
-        if(!skip)
-            result.at(idx) += kv.second;
-    }
+        return skip ? nullptr : &out_map[detail::ravel_signed(idx, out_layout)];
+    };
+    detail::merge_cells(map, target, [&out_map](auto&& finish) {
+        for(auto& kv : out_map)
+            finish(kv.second);
+    });
 
     return result;
 }
@@ -711,10 +837,7 @@ auto histogram_project(const bh::histogram<A, storage::sparse_storage<T>>& h,
     const auto rank   = layout.size();
 
     std::vector<std::size_t> iflow(rank);
-    for(const auto& kv : map) {
-        if(kv.second == T{})
-            continue;
-        std::size_t lin = kv.first;
+    const auto target = [&](std::size_t lin) {
         for(std::size_t ax = 0; ax < rank; ++ax) {
             iflow[ax] = lin % layout[ax].extent;
             lin /= layout[ax].extent;
@@ -725,8 +848,12 @@ auto histogram_project(const bh::histogram<A, storage::sparse_storage<T>>& h,
             out += iflow[d] * stride;
             stride *= layout[d].extent;
         }
-        out_map[out] += kv.second;
-    }
+        return &out_map[out];
+    };
+    detail::merge_cells(map, target, [&out_map](auto&& finish) {
+        for(auto& kv : out_map)
+            finish(kv.second);
+    });
 
     return result;
 }
