@@ -66,6 +66,151 @@ This storage is like ``Int64()``, but also provides a thread safety guarantee.
 You can fill a single histogram from multiple threads.
 
 
+Sparse storages
+---------------
+
+DoubleSparse
+^^^^^^^^^^^^
+
+The ``DoubleSparse()`` storage is like ``Double()``, but only the bins that are
+actually filled are stored (in a hash map keyed on the bin index). This makes
+histograms over very large or high-dimensional axis spaces feasible, where a
+dense grid would not fit in memory even though only a small fraction of the bins
+are ever filled.
+
+.. code-block:: python3
+
+    import boost_histogram as bh
+
+    # A 5-dimensional grid; dense storage would need 10**15 cells.
+    axes = [bh.axis.Regular(1000, 0, 1) for _ in range(5)]
+    h = bh.Histogram(*axes, storage=bh.storage.DoubleSparse())
+    h.fill(*data)  # only the filled cells are allocated
+
+Because the data is not stored as a dense array, **sparse storage is not a
+drop-in replacement for a dense histogram**. Operations that can be expressed
+without materializing the full grid keep the result sparse; operations that need
+a dense buffer raise a clear ``TypeError`` (pointing you at
+:meth:`~boost_histogram.Histogram.to_coo`) rather than silently densifying.
+
+Stays sparse (or returns a scalar) -- delegates to the C++ storage:
+
+* Reading a single bin: ``h[bh.loc(...)]``, ``h[5]``.
+* Integer slicing (``h[10:60]``), rebinning (``h[:: bh.rebin(2)]``), integration
+  (``h[10:60:sum]``), and projection (``h.project(0)``).
+* ``.sum()``, ``.empty()``, and ``==`` comparison -- these iterate only the
+  filled cells, never the dense grid.
+* Adding and subtracting two histograms (``h1 + h2``, ``h1 - h2``) -- only the
+  filled cells are merged, and differing growable axes are merged like they are
+  for dense storage. Scalar ``*`` / ``/`` scale only the filled cells, so ``0``
+  stays ``0``. A scalar that does not keep an empty cell at zero (``h / 0``,
+  ``h * np.inf``, ``h * np.nan``) raises ``ValueError``.
+* ``copy``/``deepcopy``, pickling, and UHI serialization. ``to_uhi`` writes the
+  standard UHI sparse form (an ``index`` array next to the value arrays), and
+  ``from_uhi`` reads that form into the matching sparse storage.
+
+Densifies into a fresh array (works, but allocates the full dense shape):
+
+* The copying accessors ``h.values()``, ``h.variances()``, ``h.counts()``. Only
+  use these when the dense shape fits in memory; otherwise prefer
+  :meth:`~boost_histogram.Histogram.to_coo`. A shape that does not fit raises
+  ``MemoryError``.
+* The NumPy-style functions (``bh.numpy.histogram`` and the others) without
+  ``histogram=``; they return a dense array.
+
+The flattened bin index is the key of a cell, so the total number of bins
+(flow bins included) must fit in ``size_t``. A histogram that is too large, or
+a growing axis that makes it too large, raises ``OverflowError``.
+
+Unsupported -- raises ``TypeError``:
+
+* ``h.view()`` and ``np.asarray(h)`` -- there is no contiguous buffer to view.
+* Writes: ``h[...] = value`` (filling with ``h.fill(...)`` is the only write path).
+* Scalar ``+`` / ``-`` -- these would add to *every* cell, filling the grid.
+* Cell-wise ``*`` / ``/`` between two histograms -- division would fill every
+  cell (``0 / 0`` is NaN), so both are refused.
+* Fancy indexing that gathers through a dense view: mixed integer + slice
+  (``h[2, :]``), categorical list picks (``h[:, [0, 2]]``), and NumPy array
+  indexing (``h[np.array([...])]``).
+* Rebinning with groups (``bh.rebin(groups=[...])``); an integer factor works.
+
+.. note::
+
+   Mixed integer + slice indexing (``h[2, :]``) is a common pattern and a likely
+   follow-up to support natively on sparse storage. For now, use a one-bin sum
+   slice: ``h[2:3:sum, :]`` gives the same histogram as ``h[2, :]`` and stays
+   sparse. For a category, use ``h[bh.loc("a") : bh.loc("a") + 1 : sum, :]``.
+
+Other sparse storages
+"""""""""""""""""""""
+
+Four more sparse storages have the same behavior, with the cell type of their
+dense equivalent:
+
+=========================  ====================
+Sparse storage             Dense equivalent
+=========================  ====================
+``Int64Sparse()``          ``Int64()``
+``WeightSparse()``         ``Weight()``
+``MeanSparse()``           ``Mean()``
+``WeightedMeanSparse()``   ``WeightedMean()``
+=========================  ====================
+
+The operators follow the dense equivalent. For example, the accumulator
+storages do not support ``h1 - h2``, and ``Int64Sparse`` becomes
+``DoubleSparse`` when you multiply or divide it by a float.
+:meth:`~boost_histogram.Histogram.to_coo` returns the cells of an accumulator
+storage as a record view (such as :class:`~boost_histogram.view.WeightedSumView`).
+
+Reading the filled cells
+""""""""""""""""""""""""
+
+:meth:`~boost_histogram.Histogram.to_coo` returns the filled cells in coordinate
+(COO) form -- a tuple of per-axis index arrays (in the style of
+:func:`numpy.nonzero`, so they can be used directly as a fancy index) and the
+array of corresponding values:
+
+.. code-block:: python3
+
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.DoubleSparse())
+    h.fill([1.5, 1.5, 3.5])
+
+    indices, values = h.to_coo()
+    # indices == (array([1, 3]),)   values == array([2., 1.])
+
+Pass ``flow=True`` to include the underflow/overflow bins (the indices then run
+over the with-flow grid, with underflow at ``0``).
+
+The cells come in the order of the hash map, which is not stable. Pass
+``sort=True`` to get the order of :func:`numpy.nonzero`, where the first axis
+changes slowest.
+
+Converting to a SciPy sparse array
+""""""""""""""""""""""""""""""""""
+
+For a 2D histogram, the COO output maps directly onto a
+:class:`scipy.sparse.coo_array`. The per-axis index arrays are the row and
+column coordinates, and ``h.axes.size`` is the dense shape:
+
+.. code-block:: python3
+
+    from scipy.sparse import coo_array
+
+    h = bh.Histogram(
+        bh.axis.Regular(1000, 0, 1000),
+        bh.axis.Regular(1000, 0, 1000),
+        storage=bh.storage.DoubleSparse(),
+    )
+    h.fill(xs, ys)
+
+    (rows, cols), values = h.to_coo()
+    matrix = coo_array((values, (rows, cols)), shape=h.axes.size)
+
+(SciPy sparse arrays are two-dimensional, so this applies to 2D histograms; for
+higher dimensions, use the ``(indices, values)`` pair directly, e.g. with an
+N-dimensional sparse library such as ``sparse``.)
+
+
 Accumulator storages
 --------------------
 

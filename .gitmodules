@@ -19,3 +19,15 @@
 [submodule "extern/variant2"]
 	path = extern/variant2
 	url = ../../boostorg/variant2.git
+[submodule "extern/unordered"]
+	path = extern/unordered
+	url = ../../boostorg/unordered.git
+[submodule "extern/container_hash"]
+	path = extern/container_hash
+	url = ../../boostorg/container_hash.git
+[submodule "extern/predef"]
+	path = extern/predef
+	url = ../../boostorg/predef.git
+[submodule "extern/describe"]
+	path = extern/describe
+	url = ../../boostorg/describe.git

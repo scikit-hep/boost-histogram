@@ -40,4 +40,29 @@ void register_storages(py::module& storage) {
         storage,
         "multi_cell",
         "Dense storage which tracks sums of cell entries for multiple cells per entry");
+
+    register_storage<storage::double_sparse>(
+        storage,
+        "double_sparse",
+        "Sparse storage for doubles (only filled cells are stored)");
+
+    register_storage<storage::int64_sparse>(
+        storage,
+        "int64_sparse",
+        "Sparse storage for integers (only filled cells are stored)");
+
+    register_storage<storage::weight_sparse>(
+        storage,
+        "weight_sparse",
+        "Sparse storage which tracks sums of weights and a variance estimate");
+
+    register_storage<storage::mean_sparse>(
+        storage,
+        "mean_sparse",
+        "Sparse storage which tracks means of samples in each cell");
+
+    register_storage<storage::weighted_mean_sparse>(
+        storage,
+        "weighted_mean_sparse",
+        "Sparse storage which tracks means of weighted samples in each cell");
 }

@@ -4,6 +4,7 @@ __lazy_modules__ = {
     "copy",
     "numpy",
     f"{(__spec__.parent or '').rsplit('.', 1)[0]}",
+    f"{(__spec__.parent or '').rsplit('.', 1)[0]}.view",
     f"{__spec__.parent}._axis",
     f"{__spec__.parent}._common",
     f"{__spec__.parent}._storage",
@@ -15,10 +16,13 @@ from typing import Any, TypeVar
 import numpy as np
 
 # pylint: disable-next=import-error
-from .. import histogram, storage, version
+from .. import histogram, version
+from ..view import _to_view
 from ._axis import _axis_from_dict, _axis_to_dict
 from ._common import serialize_metadata
 from ._storage import (
+    _EXACT_STORAGES,
+    _SPARSE_STORAGES,
     _data_from_dict,
     _storage_from_dict,
     _storage_to_dict,
@@ -79,25 +83,41 @@ def to_uhi(
     writer_info = {"boost-histogram": {"version": version.version}}
 
     # The storage_type property does a subclass-walking cast on every access,
-    # so look it up once; a single instance (which for MultiCell carries the
+    # so look it up once; the storage instance (which for MultiCell carries the
     # real nelem) serves for dispatch and error messages.
     storage_type = h.storage_type
     storage_obj = h.storage
 
-    # Store storage type info for AtomicInt64 and Unlimited (they serialize as int/double)
+    # Store storage type info for types that serialize as a plain int/double, so
+    # the exact storage can be restored (AtomicInt64, Unlimited, sparse ones).
     storage_type_str = _storage_type_to_str(storage_obj)
-    if issubclass(storage_type, (storage.AtomicInt64, storage.Unlimited)):
-        writer_info["boost-histogram"]["storage_type"] = storage_type.__name__
+    is_sparse = issubclass(storage_type, _SPARSE_STORAGES)
+    exact_name = next(
+        (n for n, c in _EXACT_STORAGES.items() if issubclass(storage_type, c)), None
+    )
+    if exact_name is not None:
+        writer_info["boost-histogram"]["storage_type"] = exact_name
 
     data = {
         "uhi_schema": 1,
         "writer_info": writer_info,
         "axes": [_axis_to_dict(axis) for axis in h.axes],
     }
-    if keep_storage:
-        data["storage"] = _storage_to_dict(storage_obj, h.view(flow=True))
-    else:
+    if not keep_storage:
         data["storage"] = {"type": storage_type_str}
+    elif is_sparse and not h.axes:
+        # UHI has no sparse form for rank zero; write the one cell as a scalar.
+        data["storage"] = _storage_to_dict(storage_obj, h._densify(flow=True))
+    elif is_sparse:
+        # Sparse storage has no dense view; write the filled cells in the UHI
+        # sparse form. UHI indices include the flow bins.
+        index, values = h._hist._to_coo(True)  # type: ignore[attr-defined]
+        data["storage"] = {
+            **_storage_to_dict(storage_obj, _to_view(values)),
+            "index": index,
+        }
+    else:
+        data["storage"] = _storage_to_dict(storage_obj, h.view(flow=True))
     # _variance_known is internal Histogram state, not user metadata
     public_dict = {k: v for k, v in h.__dict__.items() if k != "_variance_known"}
     data["metadata"] = serialize_metadata(public_dict)
@@ -107,21 +127,52 @@ def to_uhi(
 
 def from_uhi(data: dict[str, Any], /) -> histogram.Histogram[Any]:
     """Convert a dictionary to an Histogram."""
-    # One time use
-    axis = (_axis_from_dict(ax) for ax in data["axes"])
+    axes = [_axis_from_dict(ax) for ax in data["axes"]]
 
     storage_data = data["storage"]
     storage_ = _storage_from_dict(storage_data, data.get("writer_info", {}))
-    h = histogram.Histogram[Any](*axis, storage=storage_)
+    # Validate required keys per storage type before deciding to skip data loading
+    has_data_keys = _storage_has_data_keys(storage_data, storage_data["type"])
+    # Dense data needs dense storage, also if the writer was sparse (as after
+    # uhi.io.from_sparse). Rank zero has one cell and no sparse form.
+    if (
+        axes
+        and has_data_keys
+        and "index" not in storage_data
+        and isinstance(storage_, _SPARSE_STORAGES)
+    ):
+        storage_ = _storage_from_dict(storage_data)
+    h = histogram.Histogram[Any](*axes, storage=storage_)
     h.__dict__ = dict(data.get("metadata", {}))
     # Not part of the UHI schema; assume known unless the dict says otherwise
     h.__dict__.setdefault("_variance_known", True)
 
-    # Check if storage has data (if not, it's a structure-only histogram)
-    # Validate required keys per storage type before deciding to skip data loading
-    storage_type = storage_data["type"]
-    has_data_keys = _storage_has_data_keys(storage_data, storage_type)
+    # Sparse storage is stored as COO (filled cells only) and cannot go through
+    # the dense view-based reconstruction below. Scatter the cells back directly.
+    if "index" in storage_data or (
+        has_data_keys and isinstance(h.storage, _SPARSE_STORAGES)
+    ):
+        # Without an index, this is the scalar cell of a rank zero histogram.
+        indices = np.asarray(storage_data.get("index", ()), dtype=np.intp)
+        n_cells = np.size(storage_data["values"])
+        # JSON round-trips can collapse a zero-length 2D array to 1D; restore it.
+        if indices.ndim == 1:
+            indices = indices.reshape(len(h.axes), n_cells)
+        # An empty read gives the cell dtype (a record for accumulators).
+        cells = np.zeros(n_cells, dtype=h.to_coo()[1].dtype)
+        raw_cells = np.asarray(_data_from_dict(storage_data))
+        match storage_data["type"]:
+            case "mean" | "weighted_mean":
+                _set_mean_data(cells, raw_cells)
+            case "weighted":
+                cells["value"], cells["variance"] = raw_cells.T
+            case _:
+                cells[:] = raw_cells
+        h._hist._from_coo(indices, cells, True)  # type: ignore[attr-defined]
+        return h
 
+    # Check if storage has data (if not, it's a structure-only histogram)
+    storage_type = storage_data["type"]
     if not has_data_keys:
         return h
 

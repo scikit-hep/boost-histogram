@@ -83,10 +83,14 @@ target_include_directories(
   _core SYSTEM
   PUBLIC extern/assert/include
          extern/config/include
+         extern/container_hash/include
          extern/core/include
+         extern/describe/include
          extern/histogram/include
          extern/mp11/include
+         extern/predef/include
          extern/throw_exception/include
+         extern/unordered/include
          extern/variant2/include)
 
 # Support older Windows from newer MSVC

@@ -40,8 +40,8 @@ def _transform_writer_info(ax: axis.Regular, /) -> dict[str, Any]:
             return {}
         info = {"transform": name}
     info["bins"] = ax.size
-    info["lower"] = float(ax.edges[0])
-    info["upper"] = float(ax.edges[-1])
+    info["lower"] = float(ax.value(0))
+    info["upper"] = float(ax.value(ax.size))
     return info
 
 
@@ -68,6 +68,8 @@ def _axis_to_dict(ax: Any, /) -> dict[str, Any]:
 def _(ax: axis.Regular | axis.Integer, /) -> dict[str, Any]:
     """Convert a Regular axis to a dictionary."""
 
+    # value() gives the endpoints without the full edges array, which is very
+    # large for the axes that sparse storage permits.
     shared = {
         "underflow": ax.traits.underflow,
         "overflow": ax.traits.overflow,
@@ -87,16 +89,16 @@ def _(ax: axis.Regular | axis.Integer, /) -> dict[str, Any]:
     elif isinstance(ax, axis.Integer):
         data = {
             "type": "regular",
-            "lower": int(ax.edges[0]),
-            "upper": int(ax.edges[-1]),
+            "lower": int(ax.value(0)),
+            "upper": int(ax.value(ax.size)),
             "bins": ax.size,
             **shared,
         }
     else:
         data = {
             "type": "regular",
-            "lower": float(ax.edges[0]),
-            "upper": float(ax.edges[-1]),
+            "lower": float(ax.value(0)),
+            "upper": float(ax.value(ax.size)),
             "bins": ax.size,
             **shared,
         }
