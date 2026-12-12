@@ -21,14 +21,6 @@ def __dir__() -> list[str]:
     return __all__
 
 
-_SPARSE_STORAGES = (
-    storage.DoubleSparse,
-    storage.Int64Sparse,
-    storage.WeightSparse,
-    storage.MeanSparse,
-    storage.WeightedMeanSparse,
-)
-
 _SPARSE_BY_TYPE: dict[str, type[storage.Storage]] = {
     "int": storage.Int64Sparse,
     "double": storage.DoubleSparse,
@@ -36,12 +28,14 @@ _SPARSE_BY_TYPE: dict[str, type[storage.Storage]] = {
     "mean": storage.MeanSparse,
     "weighted_mean": storage.WeightedMeanSparse,
 }
+_SPARSE_STORAGES = tuple(_SPARSE_BY_TYPE.values())
 
 # Storages that UHI cannot tell apart from a plain one; restored by name from
 # the writer_info.
 _EXACT_STORAGES: dict[str, type[storage.Storage]] = {
-    cls.__name__: cls
-    for cls in (storage.AtomicInt64, storage.Unlimited, *_SPARSE_STORAGES)
+    "AtomicInt64": storage.AtomicInt64,
+    "Unlimited": storage.Unlimited,
+    **{cls.__name__: cls for cls in _SPARSE_STORAGES},
 }
 
 

@@ -93,12 +93,9 @@ _histograms: set[type[CppHistogram]] = {
     _core.hist.any_weighted_mean_sparse,
 }
 
-_sparse_histogram_types: tuple[type[CppHistogram], ...] = (
-    _core.hist.any_double_sparse,
-    _core.hist.any_int64_sparse,
-    _core.hist.any_weight_sparse,
-    _core.hist.any_mean_sparse,
-    _core.hist.any_weighted_mean_sparse,
+# C++ binds _to_coo for the sparse histograms only.
+_sparse_histogram_types: tuple[type[CppHistogram], ...] = tuple(
+    h for h in _histograms if hasattr(h, "_to_coo")
 )
 
 _sample_only_storages = {_core.storage.mean, _core.storage.mean_sparse}
@@ -684,13 +681,6 @@ class Histogram(typing.Generic[S]):
         """
         return _to_view(self._hist.view(flow))
 
-    def _dense_shape(self, flow: bool) -> tuple[int, ...]:
-        return tuple(
-            ax.size
-            + (int(ax.traits.underflow) + int(ax.traits.overflow) if flow else 0)
-            for ax in self.axes
-        )
-
     def _densify(self, flow: bool = False) -> Any:
         """
         Build a dense array of values from sparse (COO) storage. Unlike
@@ -698,7 +688,7 @@ class Histogram(typing.Generic[S]):
         change the histogram. Densifying a very large axis space can exhaust
         memory; that is the caller's choice (use :meth:`to_coo` to avoid it).
         """
-        shape = self._dense_shape(flow)
+        shape = self.axes.extent if flow else self.axes.size
         indices, values = self.to_coo(flow=flow)
         try:
             arr = np.zeros(shape, dtype=values.dtype)
@@ -762,7 +752,8 @@ class Histogram(typing.Generic[S]):
         indices, values = self._hist._to_coo(flow)  # type: ignore[attr-defined]
         if sort and len(indices):
             # One C-order key per cell; much faster than a lexsort.
-            keys = np.ravel_multi_index(tuple(indices), self._dense_shape(flow))
+            shape = self.axes.extent if flow else self.axes.size
+            keys = np.ravel_multi_index(tuple(indices), shape)
             order = np.argsort(keys)
             indices, values = indices[:, order], values[order]
         return tuple(indices), _to_view(values)
@@ -1094,8 +1085,8 @@ class Histogram(typing.Generic[S]):
         # preserved -- rescale them through the COO get/set path. ``+`` and
         # ``-`` would have to touch every cell, densifying the storage, so they
         # are refused rather than silently materializing the full grid.
+        symbol = _INPLACE_OP_SYMBOLS[name]
         if name in {"__iadd__", "__isub__"}:
-            symbol = _INPLACE_OP_SYMBOLS[name]
             msg = (
                 f"Sparse storage does not support scalar {symbol!r}; it would "
                 "fill every cell. Densify with .values() or use a dense storage."
@@ -1107,7 +1098,6 @@ class Histogram(typing.Generic[S]):
             zero = np.float64(0)
             empty = zero * other if name == "__imul__" else zero / other
         if not np.all(empty == 0):
-            symbol = _INPLACE_OP_SYMBOLS[name]
             msg = (
                 f"Sparse storage does not support {symbol!r} with {other!r}; the "
                 "empty cells would not stay zero. Densify with .values() or use "

@@ -243,16 +243,7 @@ def test_uhi_roundtrip_through_json():
     )
     h.fill([2.5, 2.5, 8.5], [1.5, 1.5, 3.5])
 
-    def to_jsonable(obj):
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        if isinstance(obj, dict):
-            return {k: to_jsonable(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [to_jsonable(v) for v in obj]
-        return obj
-
-    data = json.loads(json.dumps(to_jsonable(to_uhi(h))))
+    data = json.loads(json.dumps(to_uhi(h), default=lambda x: x.tolist()))
     h2 = from_uhi(data)
     assert h2 == h
 
@@ -544,6 +535,9 @@ SPARSE_STORAGES = [
         id="weighted_mean",
     ),
 ]
+all_sparse = pytest.mark.parametrize(
+    ("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES
+)
 
 
 def _storage_pair(sparse_storage, dense_storage, weight, sample, n=60, seed=3):
@@ -574,7 +568,7 @@ def _assert_matches_dense(sparse, dense):
                 np.testing.assert_allclose(got, expected, rtol=1e-12)
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_all_sparse_fill_matches_dense(sparse_storage, dense_storage, w, s):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     assert sparse.storage_type is sparse_storage
@@ -589,7 +583,7 @@ def test_all_sparse_fill_matches_dense(sparse_storage, dense_storage, w, s):
         sparse.view()
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_all_sparse_sum(sparse_storage, dense_storage, w, s):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     for flow in (False, True):
@@ -602,7 +596,7 @@ def test_all_sparse_sum(sparse_storage, dense_storage, w, s):
             assert got.variance == pytest.approx(expected.variance)
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_all_sparse_to_coo(sparse_storage, dense_storage, w, s):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     indices, values = sparse.to_coo(flow=True)
@@ -613,7 +607,7 @@ def test_all_sparse_to_coo(sparse_storage, dense_storage, w, s):
     assert_array_equal(values, dense_view[indices])
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 @pytest.mark.parametrize("copy_fn", [copy.copy, copy.deepcopy, pickle_roundtrip])
 def test_all_sparse_copy_pickle(sparse_storage, dense_storage, w, s, copy_fn):
     sparse, _ = _storage_pair(sparse_storage, dense_storage, w, s)
@@ -623,7 +617,7 @@ def test_all_sparse_copy_pickle(sparse_storage, dense_storage, w, s, copy_fn):
     assert pickle_roundtrip(sparse_storage()) == sparse_storage()
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 @pytest.mark.parametrize("through_json", [False, True])
 def test_all_sparse_uhi_roundtrip(sparse_storage, dense_storage, w, s, through_json):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
@@ -646,7 +640,7 @@ def test_all_sparse_uhi_roundtrip(sparse_storage, dense_storage, w, s, through_j
     assert empty.empty(flow=True)
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_all_sparse_add_reduce_project(sparse_storage, dense_storage, w, s):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     other_sparse, other_dense = _storage_pair(
@@ -662,7 +656,7 @@ def test_all_sparse_add_reduce_project(sparse_storage, dense_storage, w, s):
         _assert_matches_dense(got, expected)
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 @pytest.mark.parametrize("op", [operator.mul, operator.truediv])
 def test_all_sparse_scalar_scale(sparse_storage, dense_storage, w, s, op):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
@@ -775,7 +769,7 @@ def test_growth_remaps_filled_cells_only():
     }
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_growth_matches_dense(sparse_storage, dense_storage, w, s):
     rng = np.random.default_rng(7)
     hists = [
@@ -842,7 +836,7 @@ def test_scalar_mul_keeps_dense_refcount():
         lambda h: h.__itruediv__(0),
     ],
 )
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_scalar_that_fills_empty_cells_refused(sparse_storage, dense_storage, w, s, op):
     sparse, _ = _storage_pair(sparse_storage, dense_storage, w, s)
     expected = sparse.copy()
@@ -861,7 +855,7 @@ def test_failed_division_keeps_integer_storage():
     assert h.axes[0] == bh.axis.Regular(3, 0, 3)
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_rank_zero_projection(sparse_storage, dense_storage, w, s):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     for flow in (False, True):
@@ -961,7 +955,7 @@ def test_uhi_sparse_uses_standard_index_field():
     )
 
 
-@pytest.mark.parametrize(("sparse_storage", "dense_storage", "w", "s"), SPARSE_STORAGES)
+@all_sparse
 def test_uhi_sparse_without_writer_info(sparse_storage, dense_storage, w, s):
     sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
     result = from_uhi(remove_writer_info(to_uhi(sparse), library=None))

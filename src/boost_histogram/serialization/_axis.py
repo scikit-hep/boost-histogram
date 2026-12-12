@@ -40,8 +40,8 @@ def _transform_writer_info(ax: axis.Regular, /) -> dict[str, Any]:
             return {}
         info = {"transform": name}
     info["bins"] = ax.size
-    info["lower"] = float(ax._ax.value(0))
-    info["upper"] = float(ax._ax.value(ax.size))
+    info["lower"] = float(ax.value(0))
+    info["upper"] = float(ax.value(ax.size))
     return info
 
 
@@ -89,16 +89,16 @@ def _(ax: axis.Regular | axis.Integer, /) -> dict[str, Any]:
     elif isinstance(ax, axis.Integer):
         data = {
             "type": "regular",
-            "lower": int(ax._ax.value(0)),
-            "upper": int(ax._ax.value(ax.size)),
+            "lower": int(ax.value(0)),
+            "upper": int(ax.value(ax.size)),
             "bins": ax.size,
             **shared,
         }
     else:
         data = {
             "type": "regular",
-            "lower": float(ax._ax.value(0)),
-            "upper": float(ax._ax.value(ax.size)),
+            "lower": float(ax.value(0)),
+            "upper": float(ax.value(ax.size)),
             "bins": ax.size,
             **shared,
         }

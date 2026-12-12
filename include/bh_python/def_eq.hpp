@@ -7,16 +7,10 @@
 
 #include <bh_python/pybind11.hpp>
 
+#include <functional>
+
 /// Compare with the GIL held (the default for def_eq)
 struct keep_gil {};
-
-/// Compare with operator== (the default for def_eq)
-struct op_equal {
-    template <class A>
-    bool operator()(const A& a, const A& b) const {
-        return a == b;
-    }
-};
 
 /// Add __eq__ and __ne__ to a py::class_, comparing against another Python
 /// object via Eq (A::operator== by default). Objects that cannot be cast to A compare
@@ -25,7 +19,7 @@ struct op_equal {
 /// Pass py::gil_scoped_release as Gil to compare without the GIL, for a type
 /// whose operator== is safe that way (a histogram: its axes reacquire the
 /// GIL themselves for the metadata compare).
-template <class Gil = keep_gil, class A, class... Extra, class Eq = op_equal>
+template <class Gil = keep_gil, class A, class... Extra, class Eq = std::equal_to<>>
 py::class_<A, Extra...>& def_eq(py::class_<A, Extra...>& cls, Eq = {}) {
     return cls
         .def("__eq__",

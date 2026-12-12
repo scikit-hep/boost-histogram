@@ -4,6 +4,7 @@ __lazy_modules__ = {
     "copy",
     "numpy",
     f"{(__spec__.parent or '').rsplit('.', 1)[0]}",
+    f"{(__spec__.parent or '').rsplit('.', 1)[0]}.view",
     f"{__spec__.parent}._axis",
     f"{__spec__.parent}._common",
     f"{__spec__.parent}._storage",
@@ -16,6 +17,7 @@ import numpy as np
 
 # pylint: disable-next=import-error
 from .. import histogram, version
+from ..view import _to_view
 from ._axis import _axis_from_dict, _axis_to_dict
 from ._common import serialize_metadata
 from ._storage import (
@@ -106,13 +108,11 @@ def to_uhi(
     elif is_sparse:
         # Sparse storage has no dense view; write the filled cells in the UHI
         # sparse form. UHI indices include the flow bins.
-        idx_tuple, values = h.to_coo(flow=True)
-        index = (
-            np.stack(idx_tuple)
-            if idx_tuple
-            else np.empty((0, values.shape[0]), dtype=np.intp)
-        )
-        data["storage"] = {**_storage_to_dict(storage_obj, values), "index": index}
+        index, values = h._hist._to_coo(True)  # type: ignore[attr-defined]
+        data["storage"] = {
+            **_storage_to_dict(storage_obj, _to_view(values)),
+            "index": index,
+        }
     else:
         data["storage"] = _storage_to_dict(storage_obj, h.view(flow=True))
     # _variance_known is internal Histogram state, not user metadata

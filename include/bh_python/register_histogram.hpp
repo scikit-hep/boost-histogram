@@ -140,17 +140,15 @@ void def_buffer_ops(py::class_<H, Extra...>& hist) {
     def_inplace_op(hist, bh::detail::has_operator_rsub<H, H>{}, "__isub__", op_isub{});
     // Cell-wise * and / cannot stay sparse (0/0 == NaN fills the grid), so
     // they are not bound for sparse storage.
-    using sparse = is_sparse_storage<typename H::storage_type>;
-    def_inplace_op(hist,
-                   std::integral_constant < bool,
-                   bh::detail::has_operator_rmul<H, H>::value && !sparse::value > {},
-                   "__imul__",
-                   op_imul{});
-    def_inplace_op(hist,
-                   std::integral_constant < bool,
-                   bh::detail::has_operator_rdiv<H, H>::value && !sparse::value > {},
-                   "__itruediv__",
-                   op_itruediv{});
+    using sparse   = is_sparse_storage<typename H::storage_type>;
+    using can_imul = std::integral_constant<bool,
+                                            bh::detail::has_operator_rmul<H, H>::value
+                                                && !sparse::value>;
+    using can_idiv = std::integral_constant<bool,
+                                            bh::detail::has_operator_rdiv<H, H>::value
+                                                && !sparse::value>;
+    def_inplace_op(hist, can_imul{}, "__imul__", op_imul{});
+    def_inplace_op(hist, can_idiv{}, "__itruediv__", op_itruediv{});
 }
 
 /// Bind the COO get/set helpers, but only for sparse storages (no-op otherwise).
@@ -470,22 +468,19 @@ auto inline register_histogram<bh::multi_cell<double>>(py::module& m,
             },
             "flow"_a = false)
 
-        // histogram_reduce/histogram_project dispatch to filled-cells-only
-        // versions for sparse storage; the bh::algorithm versions walk (and
-        // densify) the whole logical grid.
         .def("reduce",
              [](const histogram_t& self, const py::args& args) -> histogram_t {
                  auto commands
                      = py::cast<std::vector<bh::algorithm::reduce_command>>(args);
                  const py::gil_scoped_release release;
-                 return histogram_reduce(self, commands);
+                 return bh::algorithm::reduce(self, commands);
              })
 
         .def("project",
              [](const histogram_t& self, const py::args& values) -> histogram_t {
                  auto cpp_values = py::cast<std::vector<unsigned>>(values);
                  const py::gil_scoped_release release;
-                 return histogram_project(self, cpp_values);
+                 return bh::algorithm::project(self, cpp_values);
              })
 
         .def("fill", &fill<histogram_t>)
