@@ -82,6 +82,22 @@ Operations
     * ``.axes.index(*args)``: Returns the bin index at a value for each axis
     * ``.axes.value(*args)``: Returns the bin value at an index for each axis
 
+Adding histograms with rounded bin edges
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+If two one-dimensional histograms use the same intended variable binning but
+their edges differ by roundoff, choose a common axis before adding them.
+
+.. code-block:: python3
+
+    total = first + second[bh.rebin(axis=first.axes[0])]
+
+Rebinning carries over whole source bins. ``axis=`` gives the result the exact
+target edges. ``edges=`` keeps the matched source edges. At either endpoint,
+the adjacent floating-point value can match if the difference is less than half
+the width of the neighboring source bin. To reclassify events on a shifted
+boundary, refill the target histogram from the original samples.
+
 Saving a Histogram
 ^^^^^^^^^^^^^^^^^^
 
