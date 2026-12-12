@@ -354,6 +354,19 @@ def test_weighted_mean_view_combine_matches_hist(weighted_mean_pair):
     assert summed.variance == approx(combined.variance, nan_ok=True)
 
 
+@pytest.mark.parametrize("storage", [bh.storage.Mean(), bh.storage.WeightedMean()])
+def test_mean_view_combine_large_values_matches_hist(storage):
+    h1 = bh.Histogram(bh.axis.Integer(0, 1), storage=storage)
+    h1.fill([0] * 10, sample=[1e307] * 10)
+    h2 = h1.copy()
+    combined = (h1 + h2).view()
+    summed = h1.view() + h2.view()
+
+    for field in combined.dtype.names:
+        assert summed[field] == approx(combined[field])
+    assert summed.value == approx([1e307])
+
+
 def test_mean_view_iadd(mean_pair):
     h1, h2 = mean_pair
     expected = (h1 + h2).view()
