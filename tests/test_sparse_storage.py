@@ -727,12 +727,24 @@ def test_growth_past_key_range_raises():
         bh.axis.IntCategory([], growth=True),
         storage=bh.storage.DoubleSparse(),
     )
-    h.fill([0.5] * 15, [0.5] * 15, np.arange(15))
-    assert h.sum() == 15
+    # Boost keeps linear indices in intptr_t, so the grid must stay below 2**63.
+    h.fill([0.5] * 7, [0.5] * 7, np.arange(7))
+    assert h.sum() == 7
     with pytest.raises(OverflowError):
-        h.fill(0.5, 0.5, 15)
+        h.fill(0.5, 0.5, 7)
     with pytest.raises(OverflowError):
         h.fill(0.5, 0.5, 0)
+
+
+@pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")
+def test_grid_past_signed_index_range_raises():
+    axes = [
+        bh.axis.Regular(2**30, 0, 1, underflow=False, overflow=False),
+        bh.axis.Regular(2**30, 0, 1, underflow=False, overflow=False),
+        bh.axis.Regular(9, 0, 1, underflow=False, overflow=False),
+    ]
+    with pytest.raises(OverflowError):
+        bh.Histogram(*axes, storage=bh.storage.DoubleSparse())
 
 
 @pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")

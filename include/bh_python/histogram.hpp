@@ -25,6 +25,7 @@
 #include <boost/histogram/unsafe_access.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -167,6 +168,7 @@ struct axis_layout {
 
 /// Throws if a flat key cannot address every cell of the grid. Boost's own
 /// check misses a product that wraps more than once; two bins then share a key.
+/// Boost computes linear indices as intptr_t, so the limit is its maximum.
 template <class Axes>
 std::vector<axis_layout> make_axis_layout(const Axes& axes) {
     std::vector<axis_layout> layout;
@@ -175,7 +177,9 @@ std::vector<axis_layout> make_axis_layout(const Axes& axes) {
         const bool has_underflow
             = bh::axis::traits::options(ax) & bh::axis::option::underflow;
         const auto extent = static_cast<std::size_t>(bh::axis::traits::extent(ax));
-        if(extent != 0 && cells > std::numeric_limits<std::size_t>::max() / extent)
+        constexpr auto max_cells
+            = static_cast<std::size_t>(std::numeric_limits<std::intptr_t>::max());
+        if(extent != 0 && cells > max_cells / extent)
             throw std::overflow_error(
                 "sparse storage cannot index this many bins on this platform");
         cells *= extent;
