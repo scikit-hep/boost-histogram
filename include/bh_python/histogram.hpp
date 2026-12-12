@@ -354,6 +354,10 @@ void histogram_from_coo(bh::histogram<A, storage::sparse_storage<T>>& h,
         }
     }
 
+    // to_coo gives hash order; without the capacity, that order is superlinear.
+    auto& map = static_cast<storage::sparse_map<T>&>(bh::unsafe_access::storage(h));
+    map.reserve(std::max(map.size(), static_cast<std::size_t>(n)));
+
     std::vector<int> at_index(rank);
     for(py::ssize_t j = 0; j < n; ++j) {
         for(std::size_t ax = 0; ax < rank; ++ax) {
@@ -482,11 +486,39 @@ void add_translated_cells(Hist& dst, const Axes& dst_axes, const Hist& src) {
     }
 }
 
+/// Reserve room in lhs for the cells of rhs that it does not have. Boost merges
+/// in the hash order of rhs, which is superlinear if lhs rehashes on the way.
+template <class A, class T>
+void reserve_for_merge(bh::histogram<A, storage::sparse_storage<T>>& lhs,
+                       const bh::histogram<A, storage::sparse_storage<T>>& rhs) {
+    auto& lmap = static_cast<storage::sparse_map<T>&>(bh::unsafe_access::storage(lhs));
+    const auto& rmap = bh::unsafe_access::storage(rhs).node_access();
+    const auto missing
+        = std::count_if(rmap.begin(), rmap.end(), [&lmap](const auto& kv) {
+              return lmap.find(kv.first) == lmap.end();
+          });
+    lmap.reserve(lmap.size() + static_cast<std::size_t>(missing));
+}
+
 } // namespace detail
 
 template <class A, class S>
 void histogram_iadd(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
     lhs += rhs;
+}
+
+template <class A, class S>
+void histogram_isub(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
+    lhs -= rhs;
+}
+
+template <class A, class T>
+void histogram_isub(bh::histogram<A, storage::sparse_storage<T>>& lhs,
+                    const bh::histogram<A, storage::sparse_storage<T>>& rhs) {
+    if(bh::detail::axes_equal(bh::unsafe_access::axes(lhs),
+                              bh::unsafe_access::axes(rhs)))
+        detail::reserve_for_merge(lhs, rhs);
+    lhs -= rhs;
 }
 
 /// Sparse in-place add. Boost only visits filled cells when the axes match,
@@ -499,6 +531,7 @@ void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
     const auto& raxes = bh::unsafe_access::axes(rhs);
 
     if(bh::detail::axes_equal(laxes, raxes)) {
+        detail::reserve_for_merge(lhs, rhs);
         lhs += rhs;
         return;
     }
@@ -512,6 +545,10 @@ void histogram_iadd(bh::histogram<A, storage::sparse_storage<T>>& lhs,
                  storage::sparse_storage<T>());
     const auto& maxes = bh::unsafe_access::axes(merged);
     detail::check_sparse_grid(maxes, std::true_type{});
+    // An upper limit; a merge that keeps the keys also keeps the hash order.
+    static_cast<storage::sparse_map<T>&>(bh::unsafe_access::storage(merged))
+        .reserve(bh::unsafe_access::storage(lhs).node_access().size()
+                 + bh::unsafe_access::storage(rhs).node_access().size());
     detail::add_translated_cells<hist_t, A, T>(merged, maxes, lhs);
     detail::add_translated_cells<hist_t, A, T>(merged, maxes, rhs);
     lhs = std::move(merged);

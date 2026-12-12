@@ -4,6 +4,7 @@ import copy
 import json
 import operator
 import sys
+import time
 import warnings
 from pickle import dumps, loads
 
@@ -961,3 +962,66 @@ def test_uhi_sparse_without_writer_info(sparse_storage, dense_storage, w, s):
     result = from_uhi(remove_writer_info(to_uhi(sparse), library=None))
     assert result.storage_type is sparse_storage
     _assert_matches_dense(result, from_uhi(to_uhi(dense)))
+
+
+def _best_time(make, run, repeat=3):
+    """Shortest time of run(make()); make() is not timed."""
+    best = float("inf")
+    for _ in range(repeat):
+        arg = make()
+        start = time.perf_counter()
+        run(arg)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def _filled_3d(n=500_000, *, growth=False):
+    rng = np.random.default_rng(42)
+    axes = [bh.axis.Regular(1000, 0, 1) for _ in range(2)]
+    axes.append(bh.axis.IntCategory([0], growth=growth))
+    h = bh.Histogram(*axes, storage=bh.storage.DoubleSparse())
+    return h.fill(*rng.random((2, n)), 0)
+
+
+# Cells come out of a map in hash order. Inserting them in that order into a
+# map that has to rehash on the way is superlinear, so each test compares with
+# the same inserts into a map that already has the capacity.
+
+
+def test_from_coo_reserves():
+    h = _filled_3d()
+    indices, values = h._hist._to_coo(True)
+
+    def from_coo(target):
+        target._hist._from_coo(indices, values, True)
+
+    fresh = _best_time(
+        lambda: bh.Histogram(*h.axes, storage=h.storage_type()), from_coo
+    )
+    sized = _best_time(lambda: h.copy().reset(), from_coo)
+    assert fresh < 5 * sized
+
+
+@pytest.mark.parametrize("op", [operator.iadd, operator.isub])
+def test_inplace_merge_reserves(op):
+    h = _filled_3d()
+
+    def merge(target):
+        op(target, h)
+
+    fresh = _best_time(lambda: bh.Histogram(*h.axes, storage=h.storage_type()), merge)
+    sized = _best_time(lambda: h.copy().reset(), merge)
+    assert fresh < 5 * sized
+
+
+def test_growing_merge_reserves():
+    h = _filled_3d(growth=True)
+    # A new category on the last axis keeps the keys, and so the hash order.
+    other = bh.Histogram(*h.axes, storage=h.storage_type()).fill(0.5, 0.5, 1)
+
+    def merge(target):
+        target += h
+
+    grown = _best_time(other.copy, merge)
+    sized = _best_time(lambda: h.copy().reset(), merge)
+    assert grown < 5 * sized
