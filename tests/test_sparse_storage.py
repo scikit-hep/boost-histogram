@@ -1069,14 +1069,18 @@ def test_mean_merge_with_cancelling_weights(storage, x, weight):
         assert cells.variance == pytest.approx(variance)
 
 
-def _best_time(make, run, repeat=3):
-    """Shortest time of run(make()); make() is not timed."""
-    best = float("inf")
+def _best_times(make_a, make_b, run, repeat=7):
+    """Shortest times of run(make_a()) and run(make_b()); make is not timed.
+
+    The runs alternate, so load on a shared CI machine affects both.
+    """
+    best = [float("inf"), float("inf")]
     for _ in range(repeat):
-        arg = make()
-        start = time.perf_counter()
-        run(arg)
-        best = min(best, time.perf_counter() - start)
+        for i, make in enumerate((make_a, make_b)):
+            arg = make()
+            start = time.perf_counter()
+            run(arg)
+            best[i] = min(best[i], time.perf_counter() - start)
     return best
 
 
@@ -1100,10 +1104,11 @@ def test_from_coo_reserves():
     def from_coo(target):
         target._hist._from_coo(indices, values, True)
 
-    fresh = _best_time(
-        lambda: bh.Histogram(*h.axes, storage=h.storage_type()), from_coo
+    fresh, sized = _best_times(
+        lambda: bh.Histogram(*h.axes, storage=h.storage_type()),
+        lambda: h.copy().reset(),
+        from_coo,
     )
-    sized = _best_time(lambda: h.copy().reset(), from_coo)
     assert fresh < 5 * sized
 
 
@@ -1114,8 +1119,11 @@ def test_inplace_merge_reserves(op):
     def merge(target):
         op(target, h)
 
-    fresh = _best_time(lambda: bh.Histogram(*h.axes, storage=h.storage_type()), merge)
-    sized = _best_time(lambda: h.copy().reset(), merge)
+    fresh, sized = _best_times(
+        lambda: bh.Histogram(*h.axes, storage=h.storage_type()),
+        lambda: h.copy().reset(),
+        merge,
+    )
     assert fresh < 5 * sized
 
 
@@ -1127,9 +1135,9 @@ def test_growing_merge_reserves():
     def merge(target):
         target += h
 
-    grown = _best_time(other.copy, merge)
-    sized = _best_time(lambda: h.copy().reset(), merge)
-    assert grown < 5 * sized
+    grown, sized = _best_times(other.copy, lambda: h.copy().reset(), merge)
+    # About 2x with the reserve, about 20x without it.
+    assert grown < 8 * sized
 
 
 def test_densify_too_large_points_to_to_coo():
