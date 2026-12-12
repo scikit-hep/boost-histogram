@@ -122,6 +122,8 @@ sdist.exclude = [
   "extern/*/examples/**",
   "extern/*/tools/**",
   "extern/*/README.md",
+  "extern/*/.*",
+  "extern/*/appveyor.yml",
 ]
 logging.level = "INFO"
 
