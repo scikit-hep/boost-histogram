@@ -5,7 +5,6 @@ import json
 import operator
 import sys
 import time
-import warnings
 from pickle import dumps, loads
 
 import numpy as np
@@ -278,8 +277,9 @@ def test_uhi_roundtrip_empty():
 def test_setitem_raises_on_sparse():
     """Sparse storage does not support direct assignment (no dense buffer)."""
     h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.DoubleSparse())
-    with pytest.raises(TypeError, match="buffer"):
-        h[0] = 1.0
+    for index in (0, slice(None), ..., np.array([0, 1])):
+        with pytest.raises(TypeError, match=r"item assignment; fill\(\)"):
+            h[index] = 1.0
 
 
 def test_sparse_histogram_addition():
@@ -349,26 +349,31 @@ def _mixed_axes_hist():
 
 
 def test_mixed_int_slice_indexing_raises():
-    """Mixed integer + slice indexing routes through .view() and raises."""
+    """Mixed integer + slice indexing needs a dense view; the error names a way out."""
     h = _mixed_axes_hist()
-    with pytest.raises(TypeError, match=r"to_coo|sparse"):
-        _ = h[2, :]
+    for index in ((2, slice(None)), (slice(None), bh.loc(10)), {0: 2}):
+        with pytest.raises(TypeError, match=r"i:i\+1:sum"):
+            _ = h[index]
+    assert_array_equal(h[1:2:sum, :].values(), [2, 0, 0])
 
 
 def test_list_pick_indexing_raises():
-    """Categorical list selection routes through .view() and raises."""
+    """Categorical list selection needs a dense view."""
     h = _mixed_axes_hist()
-    # The list-pick path is experimental and warns before it reaches the view.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        with pytest.raises(TypeError, match=r"to_coo|sparse"):
-            _ = h[:, [0, 2]]
+    with pytest.raises(TypeError, match="list index"):
+        _ = h[:, [0, 2]]
+
+
+def test_group_rebin_raises():
+    h = _mixed_axes_hist()
+    with pytest.raises(TypeError, match="rebin with groups"):
+        _ = h[:: bh.rebin(groups=[1, 4]), :]
 
 
 def test_vectorized_array_indexing_raises():
     h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.DoubleSparse())
     h.fill([1.5, 3.5])
-    with pytest.raises(TypeError, match=r"to_coo|sparse"):
+    with pytest.raises(TypeError, match="NumPy array index"):
         _ = h[np.array([0, 1, 2])]
 
 
@@ -1025,3 +1030,70 @@ def test_growing_merge_reserves():
     grown = _best_time(other.copy, merge)
     sized = _best_time(lambda: h.copy().reset(), merge)
     assert grown < 5 * sized
+
+
+def test_densify_too_large_points_to_to_coo():
+    # More cells than the address space can hold as doubles.
+    rank = 5 if sys.maxsize > 2**32 else 3
+    axes = [bh.axis.Regular(1000, 0, 1) for _ in range(rank)]
+    h = bh.Histogram(*axes, storage=bh.storage.DoubleSparse())
+    h.fill(*[[0.5]] * rank)
+    for densify in (h.values, h.variances, h.counts, h.to_numpy):
+        with pytest.raises(MemoryError, match="to_coo"):
+            densify()
+
+
+# The NumPy functions have no sample argument.
+@pytest.mark.parametrize(
+    ("sparse_storage", "dense_storage", "w", "s"),
+    [p for p in SPARSE_STORAGES if not p.values[3]],
+)
+def test_numpy_functions_densify(sparse_storage, dense_storage, w, s):
+    assert not s
+    rng = np.random.default_rng(3)
+    x, y = rng.random((2, 50))
+    weights = rng.random(50) if w else None
+    kwargs = {"bins": 4, "range": ((0, 1), (0, 1)), "weights": weights}
+
+    sparse, *sparse_edges = bh.numpy.histogram2d(
+        x, y, storage=sparse_storage(), **kwargs
+    )
+    dense, *dense_edges = bh.numpy.histogram2d(x, y, storage=dense_storage(), **kwargs)
+    assert type(sparse) is type(dense)
+    assert sparse.shape == dense.shape
+    for name in dense.dtype.names or [...]:
+        np.testing.assert_allclose(sparse[name], dense[name])
+    for sparse_edge, dense_edge in zip(sparse_edges, dense_edges, strict=True):
+        assert_array_equal(sparse_edge, dense_edge)
+
+
+@pytest.mark.parametrize("flow", [False, True])
+def test_to_coo_sort(flow):
+    rng = np.random.default_rng(5)
+    h = bh.Histogram(
+        bh.axis.Regular(20, 0, 1),
+        bh.axis.Regular(30, 0, 1),
+        bh.axis.Integer(0, 4),
+        storage=bh.storage.WeightSparse(),
+    )
+    h.fill(*rng.normal(0.5, 0.4, (2, 500)), rng.integers(-1, 6, 500))
+
+    indices, values = h.to_coo(flow=flow, sort=True)
+    dense = h.values(flow=flow)
+    # The order of numpy.nonzero: the first axis changes slowest.
+    expected = np.nonzero(dense)
+    for got, want in zip(indices, expected, strict=True):
+        assert_array_equal(got, want)
+    assert isinstance(values, bh.view.WeightedSumView)
+    np.testing.assert_allclose(values.value, dense[expected])
+
+    unsorted = h.to_coo(flow=flow)
+    assert sorted(zip(*unsorted[0], strict=True)) == list(zip(*indices, strict=True))
+
+
+def test_to_coo_sort_rank_zero():
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.DoubleSparse())
+    h.fill([1.5, 2.5])
+    indices, values = h.project().to_coo(sort=True)
+    assert indices == ()
+    assert_array_equal(values, [2.0])

@@ -113,7 +113,10 @@ Densifies into a fresh array (works, but allocates the full dense shape):
 
 * The copying accessors ``h.values()``, ``h.variances()``, ``h.counts()``. Only
   use these when the dense shape fits in memory; otherwise prefer
-  :meth:`~boost_histogram.Histogram.to_coo`.
+  :meth:`~boost_histogram.Histogram.to_coo`. A shape that does not fit raises
+  ``MemoryError``.
+* The NumPy-style functions (``bh.numpy.histogram`` and the others) without
+  ``histogram=``; they return a dense array.
 
 The flattened bin index is the key of a cell, so the total number of bins
 (flow bins included) must fit in ``size_t``. A histogram that is too large, or
@@ -129,12 +132,14 @@ Unsupported -- raises ``TypeError``:
 * Fancy indexing that gathers through a dense view: mixed integer + slice
   (``h[2, :]``), categorical list picks (``h[:, [0, 2]]``), and NumPy array
   indexing (``h[np.array([...])]``).
+* Rebinning with groups (``bh.rebin(groups=[...])``); an integer factor works.
 
 .. note::
 
    Mixed integer + slice indexing (``h[2, :]``) is a common pattern and a likely
-   follow-up to support natively on sparse storage; for now, slice without
-   collapsing the axis (``h[2:3, :]``) to stay sparse, or densify first.
+   follow-up to support natively on sparse storage. For now, use a one-bin sum
+   slice: ``h[2:3:sum, :]`` gives the same histogram as ``h[2, :]`` and stays
+   sparse. For a category, use ``h[bh.loc("a") : bh.loc("a") + 1 : sum, :]``.
 
 Other sparse storages
 """""""""""""""""""""
@@ -175,6 +180,10 @@ array of corresponding values:
 
 Pass ``flow=True`` to include the underflow/overflow bins (the indices then run
 over the with-flow grid, with underflow at ``0``).
+
+The cells come in the order of the hash map, which is not stable. Pass
+``sort=True`` to get the order of :func:`numpy.nonzero`, where the first axis
+changes slowest.
 
 Converting to a SciPy sparse array
 """"""""""""""""""""""""""""""""""

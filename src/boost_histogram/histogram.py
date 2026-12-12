@@ -684,6 +684,13 @@ class Histogram(typing.Generic[S]):
         """
         return _to_view(self._hist.view(flow))
 
+    def _dense_shape(self, flow: bool) -> tuple[int, ...]:
+        return tuple(
+            ax.size
+            + (int(ax.traits.underflow) + int(ax.traits.overflow) if flow else 0)
+            for ax in self.axes
+        )
+
     def _densify(self, flow: bool = False) -> Any:
         """
         Build a dense array of values from sparse (COO) storage. Unlike
@@ -691,19 +698,31 @@ class Histogram(typing.Generic[S]):
         change the histogram. Densifying a very large axis space can exhaust
         memory; that is the caller's choice (use :meth:`to_coo` to avoid it).
         """
-        shape = tuple(
-            ax.size
-            + (int(ax.traits.underflow) + int(ax.traits.overflow) if flow else 0)
-            for ax in self.axes
-        )
+        shape = self._dense_shape(flow)
         indices, values = self.to_coo(flow=flow)
-        arr = np.zeros(shape, dtype=values.dtype)
+        try:
+            arr = np.zeros(shape, dtype=values.dtype)
+        except (MemoryError, ValueError) as err:
+            msg = (
+                f"A dense array of shape {shape} does not fit in memory; "
+                "use to_coo() to read only the filled cells"
+            )
+            raise MemoryError(msg) from err
         if indices:
             arr[indices] = values
         elif values.size:
             # A rank-zero histogram has one cell and no index arrays.
             arr[...] = np.asarray(values).reshape(())
         return _to_view(arr)
+
+    def _refuse_sparse(self, what: str, instead: str) -> None:
+        """
+        Raise for an operation that needs a dense buffer, with a message that
+        is more specific than the one from :meth:`view`.
+        """
+        if isinstance(self._hist, _sparse_histogram_types):
+            msg = f"Sparse storage does not support {what}; {instead}"
+            raise TypeError(msg)
 
     def _view_or_dense(self, flow: bool) -> Any:
         """
@@ -716,7 +735,7 @@ class Histogram(typing.Generic[S]):
         return self.view(flow)
 
     def to_coo(
-        self, flow: bool = False
+        self, flow: bool = False, *, sort: bool = False
     ) -> tuple[tuple[np.typing.NDArray[np.intp], ...], np.typing.NDArray[Any]]:
         """
         Return the filled cells of a sparse histogram in coordinate (COO) form.
@@ -732,11 +751,20 @@ class Histogram(typing.Generic[S]):
         :param flow: If True, include flow bins, with indices running over the
             with-flow grid (underflow at 0); if False (default), flow cells are
             dropped and indices run ``0..size-1`` per axis.
+        :param sort: If True, sort the cells in the order of
+            :func:`numpy.nonzero` (the first axis changes slowest). If False
+            (default), the order is that of the hash map: it is not stable
+            and can be different for two equal histograms.
         """
         if not isinstance(self._hist, _sparse_histogram_types):
             msg = "to_coo() is only available for sparse storage; use view() instead"
             raise TypeError(msg)
         indices, values = self._hist._to_coo(flow)  # type: ignore[attr-defined]
+        if sort and len(indices):
+            # One C-order key per cell; much faster than a lexsort.
+            keys = np.ravel_multi_index(tuple(indices), self._dense_shape(flow))
+            order = np.argsort(keys)
+            indices, values = indices[:, order], values[order]
         return tuple(indices), _to_view(values)
 
     def __array__(
@@ -1713,6 +1741,9 @@ class Histogram(typing.Generic[S]):
         # buffer instead of building a new histogram. Only ndarray indices
         # trigger this; lists keep their categorical pick semantics.
         if any(isinstance(a, np.ndarray) for a in indexes):
+            self._refuse_sparse(
+                "a NumPy array index", "read the filled cells with to_coo()"
+            )
             return self.view(flow=True)[self._compute_vectorized_index(indexes)]
 
         # Early return for all-integer case
@@ -1743,6 +1774,16 @@ class Histogram(typing.Generic[S]):
                     raise IndexError(
                         "Must be a slice, an integer, or follow the locator protocol."
                     )
+
+        if pick_each:
+            self._refuse_sparse(
+                "an integer or loc index together with a slice",
+                "use a one-bin sum slice (i:i+1:sum) on that axis",
+            )
+        if pick_set:
+            self._refuse_sparse(
+                "a list index", "use slices, or read the filled cells with to_coo()"
+            )
 
         if (slices or pick_set or pick_each or integrations) and not reduced:
             reduced = self._hist
@@ -1927,6 +1968,7 @@ class Histogram(typing.Generic[S]):
         self, reduced: CppHistogram, i: int, groups: list[int], new_axis: Any
     ) -> CppHistogram:
         """Handle rebinning with groups."""
+        self._refuse_sparse("rebin with groups", "use an integer rebin factor")
         axes = [reduced.axis(x) for x in range(reduced.rank())]
         reduced_view = reduced.view(flow=True)
         new_axes_indices = [axes[i].edges[0]]
@@ -2023,6 +2065,7 @@ class Histogram(typing.Generic[S]):
         is 2 larger). If you don't want this level of type safety, just use
         ``h[...] = h2.view()``.
         """
+        self._refuse_sparse("item assignment", "fill() is the only way to write cells")
         indexes = self._compute_commonindex(index)
 
         # Vectorized (NumPy array) indexing scatters values through the buffer.

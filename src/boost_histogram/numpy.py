@@ -155,7 +155,8 @@ def histogramdd(
     # Note: this is view=True since users have to ask explicitly for special
     # storages, so view=False would throw away part of what they are asking
     # for. Users can use a histogram return type if they need view=False.
-    return hist.view(), edges
+    # A sparse storage has no view, so it gives a dense copy.
+    return hist._view_or_dense(False), edges
 
 
 def histogram2d(
