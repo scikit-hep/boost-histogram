@@ -287,25 +287,31 @@ py::tuple histogram_to_coo(bh::histogram<A, storage::sparse_storage<T>>& h, bool
     const auto& map = storage.node_access();
 
     auto n = static_cast<py::ssize_t>(map.size());
-    if(!flow)
+    if(!flow) {
+        const py::gil_scoped_release release;
         n = std::count_if(map.begin(), map.end(), [&layout](const auto& kv) {
             return detail::is_inner_cell(kv.first, layout);
         });
+    }
+    // Only the array allocation needs the GIL.
     py::array_t<py::ssize_t> indices({static_cast<py::ssize_t>(rank), n});
     py::array_t<T> values(n);
     auto ind  = indices.template mutable_unchecked<2>();
     auto* val = values.mutable_data();
 
-    std::vector<bh::axis::index_type> idx(rank);
-    py::ssize_t j = 0;
-    for(const auto& kv : map) {
-        if(!detail::unravel_signed(kv.first, layout, idx) && !flow)
-            continue;
-        for(std::size_t ax = 0; ax < rank; ++ax)
-            ind(static_cast<py::ssize_t>(ax), j)
-                = static_cast<py::ssize_t>(idx[ax])
-                  + static_cast<py::ssize_t>(flow ? layout[ax].underflow : 0);
-        val[j++] = kv.second;
+    {
+        const py::gil_scoped_release release;
+        std::vector<bh::axis::index_type> idx(rank);
+        py::ssize_t j = 0;
+        for(const auto& kv : map) {
+            if(!detail::unravel_signed(kv.first, layout, idx) && !flow)
+                continue;
+            for(std::size_t ax = 0; ax < rank; ++ax)
+                ind(static_cast<py::ssize_t>(ax), j)
+                    = static_cast<py::ssize_t>(idx[ax])
+                      + static_cast<py::ssize_t>(flow ? layout[ax].underflow : 0);
+            val[j++] = kv.second;
+        }
     }
 
     return py::make_tuple(std::move(indices), std::move(values));
@@ -332,6 +338,9 @@ void histogram_from_coo(bh::histogram<A, storage::sparse_storage<T>>& h,
     const auto n = val.shape(0);
     if(ind.shape(1) != n)
         throw py::value_error("indices second dimension must match values length");
+
+    // The arrays are read as plain memory from here on.
+    const py::gil_scoped_release release;
 
     // Check before any write, and before a coordinate is narrowed to int.
     for(std::size_t ax = 0; ax < rank; ++ax) {

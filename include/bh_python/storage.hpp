@@ -290,10 +290,13 @@ void save(Archive& ar, const storage::sparse_storage<T>& s, unsigned /* version 
     py::array_t<scalar> values(n * width);
     auto* kp = keys.mutable_data();
     auto* vp = values.mutable_data();
-    for(const auto& kv : map) {
-        *kp++ = static_cast<std::uint64_t>(kv.first);
-        std::memcpy(vp, &kv.second, sizeof(T));
-        vp += width;
+    {
+        const py::gil_scoped_release release;
+        for(const auto& kv : map) {
+            *kp++ = static_cast<std::uint64_t>(kv.first);
+            std::memcpy(vp, &kv.second, sizeof(T));
+            vp += width;
+        }
     }
 
     ar << static_cast<std::uint64_t>(s.size());
@@ -324,6 +327,9 @@ void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
         throw std::overflow_error(
             "sparse: serialized histogram has too many bins for this platform");
     const auto* kp = keys.data();
+    const auto* vp = values.data();
+    // The arrays are read as plain memory from here on.
+    const py::gil_scoped_release release;
     if(std::any_of(kp, kp + keys.size(), [logical_size](std::uint64_t key) {
            return key >= logical_size;
        }))
@@ -332,7 +338,6 @@ void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
     s.reset(size);
     auto& map = static_cast<map_type&>(s);
     map.reserve(static_cast<std::size_t>(keys.size()));
-    const auto* vp = values.data();
     for(py::ssize_t i = 0; i < keys.size(); ++i, vp += width) {
         T cell;
         std::memcpy(static_cast<void*>(&cell), vp, sizeof(T));

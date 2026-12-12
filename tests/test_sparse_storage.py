@@ -4,6 +4,7 @@ import copy
 import json
 import operator
 import sys
+import threading
 import time
 from pickle import dumps, loads
 
@@ -702,6 +703,33 @@ def test_weight_sparse_threaded_fill():
     ref = bh.Histogram(axis, storage=bh.storage.Weight()).fill(x, weight=weight)
     np.testing.assert_allclose(h.values(), ref.values())
     np.testing.assert_allclose(h.variances(), ref.variances())
+
+
+@all_sparse
+def test_threaded_coo_and_pickle(sparse_storage, dense_storage, w, s):
+    # to_coo, from_coo (scalar scale, UHI) and pickle release the GIL; run
+    # them from several threads on one histogram that carries metadata.
+    base, _ = _storage_pair(sparse_storage, dense_storage, w, s, n=5000)
+    base.axes[0].metadata = {"a": 1}
+    expected = coo_dict(base)
+    errors = []
+
+    def work():
+        try:
+            assert coo_dict(base) == expected
+            assert pickle_roundtrip(base) == base
+            assert from_uhi(to_uhi(base)).storage_type is sparse_storage
+            assert coo_dict(base * 1.0) == expected
+        except Exception as err:  # noqa: BLE001
+            errors.append(err)
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
 
 
 def _no_edges(monkeypatch):
