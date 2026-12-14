@@ -3,12 +3,14 @@ from __future__ import annotations
 __lazy_modules__ = {
     "copy",
     "functools",
+    "math",
     "numpy",
     f"{__spec__.parent}",
     f"{__spec__.parent}.transform",
 }
 
 import copy
+import math
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import partial
@@ -408,7 +410,13 @@ class Regular(Axis, family=boost_histogram):
                 msg = f"transform must be an AxisTransform instance, got {transform!r}"
                 raise TypeError(msg)
 
-            ax = transform._produce(bins, start, stop)
+            try:
+                ax = transform._produce(bins, start, stop)
+            except ValueError as err:
+                msg = _transformed_bounds_error(transform, start, stop)
+                if msg is None:
+                    raise
+                raise ValueError(msg) from err
 
         elif options == {"growth", "underflow", "overflow"}:
             ax = ca.regular_uoflow_growth(bins, start, stop)
@@ -459,6 +467,28 @@ class Regular(Axis, family=boost_histogram):
         if hasattr(self._ax, "transform"):
             return cast(self, self._ax.transform, AxisTransform)
         return None
+
+
+def _transformed_bounds_error(
+    transform: AxisTransform, start: float, stop: float
+) -> str | None:
+    """
+    Explain which bound a transform maps outside the finite range.
+
+    Returns None when both bounds transform to finite values, so the
+    original error from the C++ axis is kept.
+    """
+    bad = [
+        f"{name}={value!r} to {forward!r}"
+        for name, value in (("start", start), ("stop", stop))
+        if not math.isfinite(forward := transform.forward(value))
+    ]
+    if not bad:
+        return None
+    return (
+        f"forward transform of start or stop invalid: {transform} maps "
+        f"{' and '.join(bad)}; start and stop must both map to finite values"
+    )
 
 
 @register(

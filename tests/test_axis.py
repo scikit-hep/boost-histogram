@@ -1041,6 +1041,41 @@ def test_transform_validation():
         bh.axis.Regular(10, 1, 100, transform=42)
 
 
+@pytest.mark.parametrize(
+    ("transform", "start", "stop", "detail"),
+    [
+        (bh.axis.transform.log, 0.0, 2000.0, "start=0.0 to -inf"),
+        (bh.axis.transform.log, -1.0, 10.0, "start=-1.0 to nan"),
+        (bh.axis.transform.log, 1.0, -10.0, "stop=-10.0 to nan"),
+        (bh.axis.transform.sqrt, -4.0, 4.0, "start=-4.0 to nan"),
+        (bh.axis.transform.Pow(-1), 0.0, 10.0, "start=0.0 to inf"),
+    ],
+)
+def test_transform_invalid_bounds_message(transform, start, stop, detail):
+    # hist#567: name the bound the transform cannot map, not just "invalid"
+    with pytest.raises(
+        ValueError, match="forward transform of start or stop invalid"
+    ) as excinfo:
+        bh.axis.Regular(10, start, stop, transform=transform)
+    message = str(excinfo.value)
+    assert f"{transform} maps" in message
+    assert detail in message
+
+
+def test_transform_both_bounds_invalid_message():
+    with pytest.raises(ValueError, match=r"start=0\.0 to -inf and stop=-1\.0 to nan"):
+        bh.axis.Regular(10, 0.0, -1.0, transform=bh.axis.transform.log)
+
+
+@pytest.mark.parametrize(
+    ("bins", "start", "stop", "message"),
+    [(0, 1.0, 10.0, "bins > 0 required"), (10, 5.0, 5.0, "range of axis is zero")],
+)
+def test_transform_other_errors_unchanged(bins, start, stop, message):
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        bh.axis.Regular(bins, start, stop, transform=bh.axis.transform.log)
+
+
 class TestNonContiguousIndex:
     """Regression tests for gh-1143: category axis index() must honor the
     input array's memory layout (Fortran order, slices, reversed views)."""
