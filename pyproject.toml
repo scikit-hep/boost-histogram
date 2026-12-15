@@ -50,7 +50,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "numpy>=1.21.3",
+    "numpy>=2",
 ]
 
 [project.entry-points.pytest11]
@@ -77,7 +77,7 @@ docs = [
     "ipython",
     "myst_parser>=0.13",
     "nbsphinx",
-    "numpy>=1.21.3",
+    "numpy>=2",
     "sphinx-book-theme>=0.0.33",
     "sphinx>=4.0",
     "sphinx_copybutton",
