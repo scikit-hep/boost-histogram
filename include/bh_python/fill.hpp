@@ -264,7 +264,7 @@ inline bool is_integer_object(py::handle h) {
 inline bool to_int64(py::handle h, std::int64_t& out, bool strict) {
     int overflow      = 0;
     const long long v = PyLong_AsLongLongAndOverflow(h.ptr(), &overflow);
-    if(v == -1 && PyErr_Occurred())
+    if(v == -1 && PyErr_Occurred() != nullptr)
         throw py::error_already_set();
     if(overflow != 0 && strict)
         throw_weight_overflow();
