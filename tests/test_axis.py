@@ -847,12 +847,22 @@ class TestCategory(Axis):
             assert a.value(i) == r
         assert a.value(range(3)) == approx(ref)
         assert a.value(3) is None
-        assert a.value((0, 3)) == approx([ref[0], None])
-        assert a.value(np.array((0, 1, 2, 3))) == approx([ref[0], ref[1], ref[2], None])
-        values = a.value([[2, 0], [3, 1]])
+        values = a.value([[2, 0], [1, 1]])
         assert isinstance(values, np.ndarray)
-        assert values.dtype == object
-        assert values.tolist() == [[ref[2], ref[0]], [None, ref[1]]]
+        assert values.tolist() == [[ref[2], ref[0]], [ref[1], ref[1]]]
+        if isinstance(ref[0], str):
+            assert values.dtype == object
+            assert a.value((0, 3)).tolist() == [ref[0], None]
+            assert a.value([[2, 0], [3, 1]]).tolist() == [
+                [ref[2], ref[0]],
+                [None, ref[1]],
+            ]
+        else:
+            assert values.dtype == np.int32
+            with pytest.raises(IndexError):
+                a.value((0, 3))
+            with pytest.raises(IndexError):
+                a.value(np.array([2**40]))
         assert a.value(np.int64(1)) == ref[1]
         assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
         assert a.value(2**40) is None
