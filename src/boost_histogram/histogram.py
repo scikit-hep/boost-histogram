@@ -259,6 +259,8 @@ def _combine_group_contents(
     i: int,
     j: int,
     jj: int,
+    *,
+    copy_bin: bool = False,
 ) -> None:
     """
     Add bin ``j`` (along view dimension ``i``) of ``reduced_view`` into bin
@@ -267,9 +269,12 @@ def _combine_group_contents(
     pos = (slice(None),) * i
     new_idx: tuple[slice | int | EllipsisType, ...] = (*pos, jj, ...)
     old_idx: tuple[slice | int | EllipsisType, ...] = (*pos, j, ...)
-    if new_view.dtype.names:
-        for field in new_view.dtype.names:
-            new_view[new_idx][field] += reduced_view[old_idx][field]
+    if copy_bin:
+        new_view[new_idx] = reduced_view[old_idx]
+    elif new_view.dtype.names:
+        new_view[new_idx] = _core.accumulators._merge(
+            new_view[new_idx], reduced_view[old_idx]
+        )
     else:
         new_view[new_idx] += reduced_view[old_idx]
 
@@ -1826,7 +1831,12 @@ class Histogram(typing.Generic[S]):
         for new_j, group in enumerate(groups):
             for _ in range(group):
                 _combine_group_contents(
-                    new_view, reduced_view, view_i, j, new_j + new_j_base
+                    new_view,
+                    reduced_view,
+                    view_i,
+                    j,
+                    new_j + new_j_base,
+                    copy_bin=group == 1,
                 )
                 j += 1
 

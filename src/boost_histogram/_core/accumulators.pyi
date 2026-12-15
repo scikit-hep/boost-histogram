@@ -1,6 +1,8 @@
 from typing import Any, Self, overload
 
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
+
+def _merge(lhs: NDArray[Any], rhs: NDArray[Any]) -> NDArray[Any]: ...
 
 class _BaseAccumulator:
     def __eq__(self, other: object) -> bool: ...
