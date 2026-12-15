@@ -172,6 +172,22 @@ def test_histogram_weights():
     assert bh_edges == approx(edges)
 
 
+@pytest.mark.parametrize("weighted", [False, True])
+def test_histogram_multidimensional_input(weighted):
+    a = np.arange(6).reshape(3, 2).T
+    weights = np.arange(1, 7).reshape(2, 3) if weighted else None
+    expected, edges = np.histogram(a, bins=3, weights=weights)
+    actual, bh_edges = bh.numpy.histogram(a, bins=3, weights=weights)
+
+    assert actual == approx(expected)
+    assert bh_edges == approx(edges)
+
+
+def test_histogram_weights_shape_before_flattening():
+    with pytest.raises(ValueError, match="same shape"):
+        bh.numpy.histogram(np.ones((2, 3)), weights=np.ones(6))
+
+
 def test_histogram_nans():
     x = np.array([0, 1, 2, 3, np.nan])
 

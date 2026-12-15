@@ -223,6 +223,14 @@ def histogram(
             else _storage.Int64()
         )
 
+    # Unlike histogramdd, np.histogram treats every entry as a 1D sample.
+    if np.ndim(a) > 1:
+        if weights is not None:
+            if np.shape(weights) != np.shape(a):
+                raise ValueError("weights should have the same shape as a.")
+            weights = np.ravel(weights)
+        a = np.ravel(a)
+
     if isinstance(bins, str):
         bins = np.histogram_bin_edges(a, bins, range, weights)
 
