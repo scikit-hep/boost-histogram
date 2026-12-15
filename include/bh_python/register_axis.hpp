@@ -19,8 +19,10 @@
 
 #include <pybind11/eval.h>
 #include <pybind11/numpy.h>
+#include <pybind11/type_caster_pyobject_ptr.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -113,36 +115,31 @@ auto vectorize_value(T input) {
     return py::vectorize(input);
 }
 
-// we overload vectorize value for category axis
+// we overload vectorize value for category axis; returns an object array
 template <class R, class U, class Options>
 auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int)
                          const) {
-    return [pvalue](const bh::axis::category<U, metadata_t, Options>& self,
-                    const py::object& arg) -> py::object {
-        auto value = std::mem_fn(pvalue);
-
-        if(detail::is_value<int>(arg)) {
-            auto i = py::cast<int>(arg);
-            return i < self.size() ? py::cast(value(self, i)) : py::none();
-        }
-
-        auto indices = py::cast<py::array_t<int>>(arg);
-
-        // this limitation could be removed if we find a way to make object arrays
-        if(indices.ndim() != 1)
-            throw std::invalid_argument("only ndim == 1 supported");
-
-        const auto n = static_cast<std::size_t>(indices.size());
-        py::tuple values(n);
-
-        const auto* pi = indices.data();
-        for(std::size_t k = 0; k < n; ++k) {
-            const auto i = pi[k];
-            unchecked_set(
-                values, k, i < self.size() ? py::cast(value(self, i)) : py::none());
-        }
-
-        return values;
+    using A = bh::axis::category<U, metadata_t, Options>;
+    // pointer, not const A&: vectorize fails to compile with const refs (pybind11 3.1)
+    auto vvalue = py::vectorize([pvalue](const A* self, std::int64_t i) -> PyObject* {
+        if(i < 0)
+            throw py::index_error("category index out of range");
+        if(i < self->size())
+            return py::cast((self->*pvalue)(static_cast<int>(i))).release().ptr();
+        return py::none().release().ptr();
+    });
+    return [vvalue](const A& self, const py::object& arg) mutable -> py::object {
+        // only objects with __index__ (or integer arrays) are indices
+        const auto array = py::array::ensure(arg);
+        const bool valid
+            = array
+              && (array.ndim() == 0 ? PyIndex_Check(arg.ptr()) != 0
+                                    : array.size() == 0 || array.dtype().kind() == 'i'
+                                          || array.dtype().kind() == 'u');
+        if(!valid)
+            throw py::type_error(
+                py::str("category indices must be integers, not {}").format(arg));
+        return vvalue(&self, array);
     };
 }
 

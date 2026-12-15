@@ -849,9 +849,19 @@ class TestCategory(Axis):
         assert a.value(3) is None
         assert a.value((0, 3)) == approx([ref[0], None])
         assert a.value(np.array((0, 1, 2, 3))) == approx([ref[0], ref[1], ref[2], None])
-        # may be added in the future
-        with pytest.raises(ValueError):
-            a.value([[2], [2]])
+        values = a.value([[2, 0], [3, 1]])
+        assert isinstance(values, np.ndarray)
+        assert values.dtype == object
+        assert values.tolist() == [[ref[2], ref[0]], [None, ref[1]]]
+        assert a.value(np.int64(1)) == ref[1]
+        assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
+        assert a.value(2**40) is None
+        assert a.value([]).shape == (0,)
+        with pytest.raises(IndexError):
+            a.value(-1)
+        for bad in (1.0, 1.5, np.float64(1), [0.0, 1.0], np.array([1.0]), "1"):
+            with pytest.raises(TypeError):
+                a.value(bad)
 
     @pytest.mark.parametrize("ref", [[1, 2, 3], "ABC"])
     def test_edges_centers_widths(self, ref, growth):
