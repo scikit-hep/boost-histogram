@@ -3,8 +3,6 @@ from __future__ import annotations
 __lazy_modules__ = {
     "collections.abc",
     "contextlib",
-    "functools",
-    "operator",
     f"{__spec__.parent}",
     f"{__spec__.parent}.histogram",
 }
@@ -12,8 +10,6 @@ __lazy_modules__ = {
 import contextlib
 import typing
 from collections.abc import Sequence
-from functools import reduce
-from operator import mul
 from typing import Any
 
 if typing.TYPE_CHECKING:
@@ -149,8 +145,17 @@ def histogramdd(
 
     if density:
         values = hist.values()
-        areas = reduce(mul, np.ix_(*(np.diff(e) for e in edges)))
-        return (values / np.sum(values) / areas, edges)
+        # Keep powers of two separate until the final scaling. Multiplying
+        # the widths can overflow, while dividing one axis at a time can
+        # underflow when a wide bin is followed by a narrow one.
+        result, exponent = np.frexp(values)
+        widths = np.ix_(*(np.diff(e) for e in edges))
+        for divisor in (np.sum(values, keepdims=True), *widths):
+            fraction, shift = np.frexp(divisor)
+            result /= fraction
+            exponent -= shift
+        np.ldexp(result, exponent, out=result)
+        return result, edges
 
     # Note: this is view=True since users have to ask explicitly for special
     # storages, so view=False would throw away part of what they are asking
