@@ -115,28 +115,52 @@ auto vectorize_value(T input) {
     return py::vectorize(input);
 }
 
-// we overload vectorize value for category axis; returns an object array
-template <class R, class U, class Options>
-auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int)
-                         const) {
-    using A = bh::axis::category<U, metadata_t, Options>;
-    // pointer, not const A&: vectorize fails to compile with const refs (pybind11 3.1)
-    auto vvalue = py::vectorize([pvalue](const A* self, std::int64_t i) -> PyObject* {
+namespace detail {
+// past the end: None for a scalar or a string array; IndexError for an int array
+template <class A, class Value>
+auto category_value_element(Value value, std::true_type /* object result */) {
+    return [value](const A* self, std::int64_t i) -> PyObject* {
         if(i < 0)
             throw py::index_error("category index out of range");
         if(i < self->size())
-            return py::cast((self->*pvalue)(static_cast<int>(i))).release().ptr();
+            return py::cast(value(*self, static_cast<int>(i))).release().ptr();
         return py::none().release().ptr();
-    });
-    return [vvalue](const A& self, const py::object& arg) mutable -> py::object {
+    };
+}
+
+template <class A, class Value>
+auto category_value_element(Value value, std::false_type /* object result */) {
+    return [value](const A* self, std::int64_t i) {
+        if(i < 0 || i >= self->size())
+            throw py::index_error("category index out of range");
+        return value(*self, static_cast<int>(i));
+    };
+}
+} // namespace detail
+
+// we overload vectorize value for category axis
+template <class R, class U, class Options>
+auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int)
+                         const) {
+    using A    = bh::axis::category<U, metadata_t, Options>;
+    auto value = std::mem_fn(pvalue);
+    // the element function takes a pointer, not const A&: vectorize fails to
+    // compile with const refs (pybind11 3.1)
+    auto vvalue = py::vectorize(detail::category_value_element<A>(
+        value, std::integral_constant<bool, !std::is_arithmetic<U>::value>{}));
+    return [value, vvalue](const A& self, const py::object& arg) mutable -> py::object {
         // only objects with __index__ (or integer arrays) are indices
         const auto array = py::array::ensure(arg);
-        const bool valid
-            = array
-              && (array.ndim() == 0 ? PyIndex_Check(arg.ptr()) != 0
-                                    : array.size() == 0 || array.dtype().kind() == 'i'
-                                          || array.dtype().kind() == 'u');
-        if(!valid)
+        if(array && array.ndim() == 0 && PyIndex_Check(arg.ptr()) != 0) {
+            const auto i = py::cast<std::int64_t>(array.attr("item")());
+            if(i < 0)
+                throw py::index_error("category index out of range");
+            return i < self.size() ? py::cast(value(self, static_cast<int>(i)))
+                                   : py::none();
+        }
+        const auto kind = array ? array.dtype().kind() : '\0';
+        if(!array || array.ndim() == 0
+           || (array.size() != 0 && kind != 'i' && kind != 'u'))
             throw py::type_error(
                 py::str("category indices must be integers, not {}").format(arg));
         return vvalue(&self, array);
