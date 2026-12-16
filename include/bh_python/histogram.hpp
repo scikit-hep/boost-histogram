@@ -826,6 +826,8 @@ auto histogram_project(const bh::histogram<A, storage::sparse_storage<T>>& h,
         seen[d] = true;
         axes.emplace_back(bh::detail::axis_get(old_axes, d));
     }
+    // A zero-extent axis that is dropped can expose a grid past the key range.
+    detail::make_axis_layout(axes);
 
     auto result = bh::histogram<A, storage::sparse_storage<T>>(
         std::move(axes), storage::sparse_storage<T>());

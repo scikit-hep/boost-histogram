@@ -1414,7 +1414,7 @@ class Histogram(typing.Generic[S]):
                     f"array, not {index.dtype}"
                 )
                 raise IndexError(msg)
-            size: int = self._hist.axis(axis).size
+            size: int = self.axes[axis].size
             if index.size and (index.min() < -size or index.max() >= size):
                 msg = f"histogram index is out of range on axis {axis}"
                 raise IndexError(msg)
@@ -1427,7 +1427,7 @@ class Histogram(typing.Generic[S]):
 
         if isinstance(index, SupportsIndex):
             idx = int(index)
-            size = self._hist.axis(axis).size
+            size = self.axes[axis].size
             if not -size <= idx < size:
                 raise IndexError("histogram index is out of range")
             return idx % size
@@ -1483,7 +1483,7 @@ class Histogram(typing.Generic[S]):
         the axis does not have the requested flow bin.
         """
         traits = self.axes[axis].traits
-        size = self._hist.axis(axis).size
+        size: int = self.axes[axis].size
         offset = 1 if traits.underflow else 0
         if idx == -1:
             if not traits.underflow:
@@ -1538,7 +1538,7 @@ class Histogram(typing.Generic[S]):
                 # None and negative values resolved the same way as NumPy
                 # would on the flow=False view, then shifted onto the
                 # flow=True view.
-                size = self._hist.axis(i).size
+                size = self.axes[i].size
                 start = self._flow_slice_bound(ind.start, 0, size, offset)
                 stop = self._flow_slice_bound(ind.stop, size, size, offset)
                 view_index.append(slice(start, stop))

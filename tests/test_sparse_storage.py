@@ -776,6 +776,20 @@ def test_grid_past_signed_index_range_raises():
 
 
 @pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")
+def test_project_past_signed_index_range_raises():
+    # The empty category axis makes the source grid zero cells.
+    h = bh.Histogram(
+        bh.axis.StrCategory([], growth=True),
+        bh.axis.Regular(2**30, 0, 1, underflow=False, overflow=False),
+        bh.axis.Regular(2**30, 0, 1, underflow=False, overflow=False),
+        bh.axis.Regular(9, 0, 1, underflow=False, overflow=False),
+        storage=bh.storage.DoubleSparse(),
+    )
+    with pytest.raises(OverflowError):
+        h.project(1, 2, 3)
+
+
+@pytest.mark.skipif(sys.maxsize <= 2**32, reason="grid needs 64-bit keys")
 def test_growth_remaps_filled_cells_only():
     h = bh.Histogram(
         bh.axis.Regular(10**6, 0, 1),
@@ -852,6 +866,18 @@ def test_scalar_mul_keeps_dense_refcount():
     before = sys.getrefcount(h._hist)
     for _ in range(100):
         h *= 1.0
+    assert sys.getrefcount(h._hist) - before < 10
+
+
+def test_indexing_keeps_refcount():
+    h = bh.Histogram(bh.axis.Regular(3, 0, 1))
+    index = np.array([0, 1])
+    before = sys.getrefcount(h._hist)
+    for _ in range(100):
+        h[index] = h[index]
+        h[1] = h[1]
+        h[0:2] = h[0:2].view()
+        h[bh.underflow] = h[bh.underflow]
     assert sys.getrefcount(h._hist) - before < 10
 
 
