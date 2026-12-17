@@ -19,8 +19,10 @@
 
 #include <pybind11/eval.h>
 #include <pybind11/numpy.h>
+#include <pybind11/type_caster_pyobject_ptr.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -113,36 +115,72 @@ auto vectorize_value(T input) {
     return py::vectorize(input);
 }
 
+namespace detail {
+// past the end: None for a scalar or a string array (StringDType with
+// na_object=None); IndexError for an int array
+template <class A, class Value>
+auto category_value_element(Value value, std::true_type /* object result */) {
+    return [value](const A* self, std::int64_t i) -> PyObject* {
+        if(i < 0)
+            throw py::index_error("category index out of range");
+        if(i < self->size())
+            return py::cast(value(*self, static_cast<int>(i))).release().ptr();
+        return py::none().release().ptr();
+    };
+}
+
+template <class A, class Value>
+auto category_value_element(Value value, std::false_type /* object result */) {
+    return [value](const A* self, std::int64_t i) {
+        if(i < 0 || i >= self->size())
+            throw py::index_error("category index out of range");
+        return value(*self, static_cast<int>(i));
+    };
+}
+
+inline py::object category_value_result(const py::object& result,
+                                        std::true_type /* object result */) {
+    const auto dtype = py::module_::import("numpy.dtypes")
+                           .attr("StringDType")(py::arg("na_object") = py::none());
+    return result.attr("astype")(dtype);
+}
+
+inline py::object category_value_result(py::object result,
+                                        std::false_type /* object result */) {
+    return result;
+}
+} // namespace detail
+
 // we overload vectorize value for category axis
 template <class R, class U, class Options>
 auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int)
                          const) {
-    return [pvalue](const bh::axis::category<U, metadata_t, Options>& self,
-                    const py::object& arg) -> py::object {
-        auto value = std::mem_fn(pvalue);
-
-        if(detail::is_value<int>(arg)) {
-            auto i = py::cast<int>(arg);
-            return i < self.size() ? py::cast(value(self, i)) : py::none();
+    using A    = bh::axis::category<U, metadata_t, Options>;
+    auto value = std::mem_fn(pvalue);
+    // the element function takes a pointer, not const A&: vectorize fails to
+    // compile with const refs (pybind11 3.1)
+    using is_string = std::is_same<U, std::string>;
+    auto vvalue = py::vectorize(detail::category_value_element<A>(value, is_string{}));
+    return [value, vvalue](const A& self, const py::object& arg) mutable -> py::object {
+        // only objects with __index__ (or integer arrays) are indices
+        auto array = py::array::ensure(arg);
+        if(array && array.ndim() == 0) {
+            const auto i = PyNumber_AsSsize_t(arg.ptr(), nullptr);
+            if(i == -1 && PyErr_Occurred())
+                throw py::error_already_set();
+            if(i < 0)
+                throw py::index_error("category index out of range");
+            return i < self.size() ? py::cast(value(self, static_cast<int>(i)))
+                                   : py::none();
         }
-
-        auto indices = py::cast<py::array_t<int>>(arg);
-
-        // this limitation could be removed if we find a way to make object arrays
-        if(indices.ndim() != 1)
-            throw std::invalid_argument("only ndim == 1 supported");
-
-        const auto n = static_cast<std::size_t>(indices.size());
-        py::tuple values(n);
-
-        const auto* pi = indices.data();
-        for(std::size_t k = 0; k < n; ++k) {
-            const auto i = pi[k];
-            unchecked_set(
-                values, k, i < self.size() ? py::cast(value(self, i)) : py::none());
-        }
-
-        return values;
+        const auto kind = array ? array.dtype().kind() : '\0';
+        if(!array || (array.size() != 0 && kind != 'i' && kind != 'u'))
+            throw py::type_error(
+                py::str("category indices must be integers, not {}").format(arg));
+        // Keep uint64 indices past the end from wrapping to negative int64.
+        if(kind == 'u' && array.itemsize() == 8)
+            array = array.attr("clip")(py::none(), self.size());
+        return detail::category_value_result(vvalue(&self, array), is_string{});
     };
 }
 

@@ -847,11 +847,52 @@ class TestCategory(Axis):
             assert a.value(i) == r
         assert a.value(range(3)) == approx(ref)
         assert a.value(3) is None
-        assert a.value((0, 3)) == approx([ref[0], None])
-        assert a.value(np.array((0, 1, 2, 3))) == approx([ref[0], ref[1], ref[2], None])
-        # may be added in the future
-        with pytest.raises(ValueError):
-            a.value([[2], [2]])
+        values = a.value([[2, 0], [1, 1]])
+        assert isinstance(values, np.ndarray)
+        assert values.tolist() == [[ref[2], ref[0]], [ref[1], ref[1]]]
+        if isinstance(ref[0], str):
+            assert values.dtype == np.dtypes.StringDType(na_object=None)
+            assert a.value((0, 3)).tolist() == [ref[0], None]
+            assert a.value([[2, 0], [3, 1]]).tolist() == [
+                [ref[2], ref[0]],
+                [None, ref[1]],
+            ]
+        else:
+            assert values.dtype == np.int32
+            with pytest.raises(IndexError):
+                a.value((0, 3))
+            with pytest.raises(IndexError):
+                a.value(np.array([2**40]))
+        assert a.value(np.int64(1)) == ref[1]
+        assert a.value(np.array(1)) == ref[1]
+        assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
+        assert a.value(2**40) is None
+        empty = a.value([])
+        assert empty.shape == (0,)
+        assert empty.dtype == values.dtype
+        with pytest.raises(IndexError):
+            a.value(-1)
+        for bad in (
+            1.0,
+            1.5,
+            np.float64(1),
+            [0.0, 1.0],
+            np.array([1.0]),
+            np.array(1.5),
+            "1",
+        ):
+            with pytest.raises(TypeError):
+                a.value(bad)
+
+    def test_value_large_unsigned(self, growth):
+        indices = np.array([0, 2**63, 2**64 - 1], dtype=np.uint64)
+        strings = bh.axis.StrCategory(["A"], growth=growth)
+        integers = bh.axis.IntCategory([1], growth=growth)
+        assert strings.value(indices).tolist() == ["A", None, None]
+        with pytest.raises(IndexError):
+            integers.value(indices)
+        assert strings.value(indices[1]) is None
+        assert integers.value(2**64) is None
 
     @pytest.mark.parametrize("ref", [[1, 2, 3], "ABC"])
     def test_edges_centers_widths(self, ref, growth):
