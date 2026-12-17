@@ -171,9 +171,17 @@ class Axis:
 
         return self._ax.index(value)  # type: ignore[no-any-return]
 
-    def value(self, index: float) -> float:
+    def value(
+        self, index: np.typing.ArrayLike
+    ) -> float | int | str | np.typing.NDArray[Any] | None:
         """
-        Return the value(s) given an (fractional) index (or indices).
+        Return the value at an index or an array of values with the same shape
+        as the input. Continuous axes accept fractional indices.
+
+        Category axes require integer indices. Negative indices raise IndexError.
+        A scalar index past the end returns None. For arrays, StrCategory uses
+        StringDType with None for missing values. IntCategory returns an int32
+        array and raises IndexError for indices past the end.
         """
 
         return self._ax.value(index)  # type: ignore[no-any-return]
@@ -909,7 +917,9 @@ class AxesTuple(tuple):  # type: ignore[type-arg]
         gen = (s.widths for s in self)
         return ArrayTuple(np.meshgrid(*gen, **self._MGRIDOPTS))
 
-    def value(self, *indexes: float) -> tuple[float, ...]:
+    def value(
+        self, *indexes: np.typing.ArrayLike
+    ) -> tuple[float | int | str | np.typing.NDArray[Any] | None, ...]:
         if len(indexes) != len(self):
             raise IndexError(
                 "Must have the same number of arguments as the number of axes"
