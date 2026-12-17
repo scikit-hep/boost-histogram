@@ -69,14 +69,28 @@ You can fill a single histogram from multiple threads.
 Sparse storages
 ---------------
 
-DoubleSparse
-^^^^^^^^^^^^
+Each sparse storage has a dense equivalent with the same cell type, but only the
+bins that are actually filled are stored (in a hash map keyed on the bin index).
+This makes histograms over very large or high-dimensional axis spaces feasible,
+where a dense grid would not fit in memory even though only a small fraction of
+the bins are ever filled.
 
-The ``DoubleSparse()`` storage is like ``Double()``, but only the bins that are
-actually filled are stored (in a hash map keyed on the bin index). This makes
-histograms over very large or high-dimensional axis spaces feasible, where a
-dense grid would not fit in memory even though only a small fraction of the bins
-are ever filled.
+=========================  ====================
+Sparse storage             Dense equivalent
+=========================  ====================
+``DoubleSparse()``         ``Double()``
+``Int64Sparse()``          ``Int64()``
+``WeightSparse()``         ``Weight()``
+``MeanSparse()``           ``Mean()``
+``WeightedMeanSparse()``   ``WeightedMean()``
+=========================  ====================
+
+The examples use ``DoubleSparse``; the others behave the same way. The operators
+follow the dense equivalent. For example, the accumulator storages do not
+support ``h1 - h2``, and ``Int64Sparse`` becomes ``DoubleSparse`` when you
+multiply or divide it by a float.
+:meth:`~boost_histogram.Histogram.to_coo` returns the cells of an accumulator
+storage as a record view (such as :class:`~boost_histogram.view.WeightedSumView`).
 
 .. code-block:: python3
 
@@ -100,7 +114,8 @@ Stays sparse (or returns a scalar) -- delegates to the C++ storage:
   (``h[10:60:sum]``), and projection (``h.project(0)``).
 * ``.sum()``, ``.empty()``, and ``==`` comparison -- these iterate only the
   filled cells, never the dense grid.
-* Adding and subtracting two histograms (``h1 + h2``, ``h1 - h2``) -- only the
+* Adding and subtracting two histograms (``h1 + h2``, ``h1 - h2`` where the
+  dense equivalent supports it) -- only the
   filled cells are merged, and differing growable axes are merged like they are
   for dense storage. Scalar ``*`` / ``/`` scale only the filled cells, so ``0``
   stays ``0``. A scalar that does not keep an empty cell at zero (``h / 0``,
@@ -141,29 +156,8 @@ Unsupported -- raises ``TypeError``:
    slice: ``h[2:3:sum, :]`` gives the same histogram as ``h[2, :]`` and stays
    sparse. For a category, use ``h[bh.loc("a") : bh.loc("a") + 1 : sum, :]``.
 
-Other sparse storages
-"""""""""""""""""""""
-
-Four more sparse storages have the same behavior, with the cell type of their
-dense equivalent:
-
-=========================  ====================
-Sparse storage             Dense equivalent
-=========================  ====================
-``Int64Sparse()``          ``Int64()``
-``WeightSparse()``         ``Weight()``
-``MeanSparse()``           ``Mean()``
-``WeightedMeanSparse()``   ``WeightedMean()``
-=========================  ====================
-
-The operators follow the dense equivalent. For example, the accumulator
-storages do not support ``h1 - h2``, and ``Int64Sparse`` becomes
-``DoubleSparse`` when you multiply or divide it by a float.
-:meth:`~boost_histogram.Histogram.to_coo` returns the cells of an accumulator
-storage as a record view (such as :class:`~boost_histogram.view.WeightedSumView`).
-
 Reading the filled cells
-""""""""""""""""""""""""
+^^^^^^^^^^^^^^^^^^^^^^^^
 
 :meth:`~boost_histogram.Histogram.to_coo` returns the filled cells in coordinate
 (COO) form -- a tuple of per-axis index arrays (in the style of
@@ -185,8 +179,23 @@ The cells come in the order of the hash map, which is not stable. Pass
 ``sort=True`` to get the order of :func:`numpy.nonzero`, where the first axis
 changes slowest.
 
+Converting to a dense histogram
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+To get a dense histogram, make one with the same axes and the dense equivalent
+storage, then copy the filled cells into its view:
+
+.. code-block:: python3
+
+    dense = bh.Histogram(*h.axes, storage=bh.storage.Double())
+    indices, values = h.to_coo(flow=True)
+    dense.view(flow=True)[indices] = values
+
+This works for all sparse storages. For an accumulator storage, ``values`` is a
+record view, so all the fields of each cell are copied.
+
 Converting to a SciPy sparse array
-""""""""""""""""""""""""""""""""""
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 For a 2D histogram, the COO output maps directly onto a
 :class:`scipy.sparse.coo_array`. The per-axis index arrays are the row and
