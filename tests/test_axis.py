@@ -851,7 +851,7 @@ class TestCategory(Axis):
         assert isinstance(values, np.ndarray)
         assert values.tolist() == [[ref[2], ref[0]], [ref[1], ref[1]]]
         if isinstance(ref[0], str):
-            assert values.dtype == object
+            assert values.dtype == np.dtypes.StringDType(na_object=None)
             assert a.value((0, 3)).tolist() == [ref[0], None]
             assert a.value([[2, 0], [3, 1]]).tolist() == [
                 [ref[2], ref[0]],
@@ -866,7 +866,9 @@ class TestCategory(Axis):
         assert a.value(np.int64(1)) == ref[1]
         assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
         assert a.value(2**40) is None
-        assert a.value([]).shape == (0,)
+        empty = a.value([])
+        assert empty.shape == (0,)
+        assert empty.dtype == values.dtype
         with pytest.raises(IndexError):
             a.value(-1)
         for bad in (1.0, 1.5, np.float64(1), [0.0, 1.0], np.array([1.0]), "1"):

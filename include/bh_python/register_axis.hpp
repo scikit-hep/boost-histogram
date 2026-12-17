@@ -116,7 +116,8 @@ auto vectorize_value(T input) {
 }
 
 namespace detail {
-// past the end: None for a scalar or a string array; IndexError for an int array
+// past the end: None for a scalar or a string array (StringDType with
+// na_object=None); IndexError for an int array
 template <class A, class Value>
 auto category_value_element(Value value, std::true_type /* object result */) {
     return [value](const A* self, std::int64_t i) -> PyObject* {
@@ -136,6 +137,18 @@ auto category_value_element(Value value, std::false_type /* object result */) {
         return value(*self, static_cast<int>(i));
     };
 }
+
+inline py::object category_value_result(py::object result,
+                                        std::true_type /* object result */) {
+    const auto dtype = py::module_::import("numpy.dtypes")
+                           .attr("StringDType")(py::arg("na_object") = py::none());
+    return result.attr("astype")(dtype);
+}
+
+inline py::object category_value_result(py::object result,
+                                        std::false_type /* object result */) {
+    return result;
+}
 } // namespace detail
 
 // we overload vectorize value for category axis
@@ -146,8 +159,8 @@ auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int
     auto value = std::mem_fn(pvalue);
     // the element function takes a pointer, not const A&: vectorize fails to
     // compile with const refs (pybind11 3.1)
-    auto vvalue = py::vectorize(detail::category_value_element<A>(
-        value, std::integral_constant<bool, !std::is_arithmetic<U>::value>{}));
+    using is_object = std::integral_constant<bool, !std::is_arithmetic<U>::value>;
+    auto vvalue = py::vectorize(detail::category_value_element<A>(value, is_object{}));
     return [value, vvalue](const A& self, const py::object& arg) mutable -> py::object {
         // only objects with __index__ (or integer arrays) are indices
         const auto array = py::array::ensure(arg);
@@ -163,7 +176,7 @@ auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int
            || (array.size() != 0 && kind != 'i' && kind != 'u'))
             throw py::type_error(
                 py::str("category indices must be integers, not {}").format(arg));
-        return vvalue(&self, array);
+        return detail::category_value_result(vvalue(&self, array), is_object{});
     };
 }
 
