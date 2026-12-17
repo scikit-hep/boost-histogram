@@ -864,6 +864,7 @@ class TestCategory(Axis):
             with pytest.raises(IndexError):
                 a.value(np.array([2**40]))
         assert a.value(np.int64(1)) == ref[1]
+        assert a.value(np.array(1)) == ref[1]
         assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
         assert a.value(2**40) is None
         empty = a.value([])
@@ -871,9 +872,27 @@ class TestCategory(Axis):
         assert empty.dtype == values.dtype
         with pytest.raises(IndexError):
             a.value(-1)
-        for bad in (1.0, 1.5, np.float64(1), [0.0, 1.0], np.array([1.0]), "1"):
+        for bad in (
+            1.0,
+            1.5,
+            np.float64(1),
+            [0.0, 1.0],
+            np.array([1.0]),
+            np.array(1.5),
+            "1",
+        ):
             with pytest.raises(TypeError):
                 a.value(bad)
+
+    def test_value_large_unsigned(self, growth):
+        indices = np.array([0, 2**63, 2**64 - 1], dtype=np.uint64)
+        strings = bh.axis.StrCategory(["A"], growth=growth)
+        integers = bh.axis.IntCategory([1], growth=growth)
+        assert strings.value(indices).tolist() == ["A", None, None]
+        with pytest.raises(IndexError):
+            integers.value(indices)
+        assert strings.value(indices[1]) is None
+        assert integers.value(2**64) is None
 
     @pytest.mark.parametrize("ref", [[1, 2, 3], "ABC"])
     def test_edges_centers_widths(self, ref, growth):

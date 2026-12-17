@@ -159,24 +159,28 @@ auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int
     auto value = std::mem_fn(pvalue);
     // the element function takes a pointer, not const A&: vectorize fails to
     // compile with const refs (pybind11 3.1)
-    using is_object = std::integral_constant<bool, !std::is_arithmetic<U>::value>;
-    auto vvalue = py::vectorize(detail::category_value_element<A>(value, is_object{}));
+    using is_string = std::is_same<U, std::string>;
+    auto vvalue = py::vectorize(detail::category_value_element<A>(value, is_string{}));
     return [value, vvalue](const A& self, const py::object& arg) mutable -> py::object {
         // only objects with __index__ (or integer arrays) are indices
-        const auto array = py::array::ensure(arg);
-        if(array && array.ndim() == 0 && PyIndex_Check(arg.ptr()) != 0) {
-            const auto i = py::cast<std::int64_t>(array.attr("item")());
+        auto array = py::array::ensure(arg);
+        if(array && array.ndim() == 0) {
+            const auto i = PyNumber_AsSsize_t(arg.ptr(), nullptr);
+            if(i == -1 && PyErr_Occurred())
+                throw py::error_already_set();
             if(i < 0)
                 throw py::index_error("category index out of range");
             return i < self.size() ? py::cast(value(self, static_cast<int>(i)))
                                    : py::none();
         }
         const auto kind = array ? array.dtype().kind() : '\0';
-        if(!array || array.ndim() == 0
-           || (array.size() != 0 && kind != 'i' && kind != 'u'))
+        if(!array || (array.size() != 0 && kind != 'i' && kind != 'u'))
             throw py::type_error(
                 py::str("category indices must be integers, not {}").format(arg));
-        return detail::category_value_result(vvalue(&self, array), is_object{});
+        // Keep uint64 indices past the end from wrapping to negative int64.
+        if(kind == 'u' && array.itemsize() == 8)
+            array = array.attr("clip")(py::none(), self.size());
+        return detail::category_value_result(vvalue(&self, array), is_string{});
     };
 }
 
