@@ -138,7 +138,7 @@ auto category_value_element(Value value, std::false_type /* object result */) {
     };
 }
 
-inline py::object category_value_result(py::object result,
+inline py::object category_value_result(const py::object& result,
                                         std::true_type /* object result */) {
     const auto dtype = py::module_::import("numpy.dtypes")
                            .attr("StringDType")(py::arg("na_object") = py::none());
