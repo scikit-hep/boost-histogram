@@ -64,13 +64,13 @@ using axis_is_growing = std::integral_constant<bool,
 struct op_iadd {
     template <class H>
     void operator()(H& a, const H& b) const {
-        a += b;
+        histogram_iadd(a, b);
     }
 };
 struct op_isub {
     template <class H>
     void operator()(H& a, const H& b) const {
-        a -= b;
+        histogram_isub(a, b);
     }
 };
 struct op_imul {
@@ -112,7 +112,7 @@ void def_inplace_op(py::class_<H, Extra...>&, std::false_type, const char*, Op) 
 /// itself for the reference counting a copy or compare needs.
 template <class H, class... Extra>
 void def_buffer_ops(py::class_<H, Extra...>& hist) {
-    def_eq<py::gil_scoped_release>(hist);
+    def_eq<py::gil_scoped_release>(hist, histogram_equal_fn{});
 
     hist.def("reset",
              [](H& self) {
@@ -138,10 +138,42 @@ void def_buffer_ops(py::class_<H, Extra...>& hist) {
 
     def_inplace_op(hist, std::true_type{}, "__iadd__", op_iadd{});
     def_inplace_op(hist, bh::detail::has_operator_rsub<H, H>{}, "__isub__", op_isub{});
-    def_inplace_op(hist, bh::detail::has_operator_rmul<H, H>{}, "__imul__", op_imul{});
-    def_inplace_op(
-        hist, bh::detail::has_operator_rdiv<H, H>{}, "__itruediv__", op_itruediv{});
+    // Cell-wise * and / cannot stay sparse (0/0 == NaN fills the grid), so
+    // they are not bound for sparse storage.
+    using sparse   = is_sparse_storage<typename H::storage_type>;
+    using can_imul = std::integral_constant<bool,
+                                            bh::detail::has_operator_rmul<H, H>::value
+                                                && !sparse::value>;
+    using can_idiv = std::integral_constant<bool,
+                                            bh::detail::has_operator_rdiv<H, H>::value
+                                                && !sparse::value>;
+    def_inplace_op(hist, can_imul{}, "__imul__", op_imul{});
+    def_inplace_op(hist, can_idiv{}, "__itruediv__", op_itruediv{});
 }
+
+/// Bind the COO get/set helpers, but only for sparse storages (no-op otherwise).
+/// Sparse histograms cannot expose a numpy buffer, so these are the supported way
+/// to read filled cells (``_to_coo``) and to bulk-populate them (``_from_coo``,
+/// used by serialization).
+template <class histogram_t, class PyClass>
+void register_sparse_coo(PyClass& hist, std::true_type) {
+    hist.def(
+            "_to_coo",
+            [](histogram_t& self, bool flow) { return histogram_to_coo(self, flow); },
+            "flow"_a = false)
+        .def(
+            "_from_coo",
+            [](histogram_t& self,
+               const py::array_t<py::ssize_t>& indices,
+               const py::array_t<typename histogram_t::value_type>& values,
+               bool flow) { histogram_from_coo(self, indices, values, flow); },
+            "indices"_a,
+            "values"_a,
+            "flow"_a = true);
+}
+
+template <class histogram_t, class PyClass>
+void register_sparse_coo(PyClass& /* hist */, std::false_type) {}
 
 template <class S>
 auto register_histogram(py::module& m, const char* name, const char* desc) {
@@ -151,7 +183,12 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
     py::class_<histogram_t> hist(m, name, desc, py::buffer_protocol());
     def_buffer_ops(hist);
 
-    hist.def(py::init<const vector_axis_variant&, S>(), "axes"_a, "storage"_a = S())
+    hist.def(py::init([](const vector_axis_variant& axes, S storage) {
+                 detail::check_sparse_grid(axes, is_sparse_storage<S>{});
+                 return histogram_t(axes, std::move(storage));
+             }),
+             "axes"_a,
+             "storage"_a = S())
 
         .def_buffer(
             [](histogram_t& h) -> py::buffer_info { return make_buffer(h, false); })
@@ -237,12 +274,13 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
 
         .def("__repr__", &shift_to_string<histogram_t>)
 
+        // histogram_sum/histogram_empty dispatch to filled-cells-only versions
+        // for sparse storage; the bh::algorithm versions are O(dense size).
         .def(
             "sum",
             [](const histogram_t& self, bool flow) {
                 const py::gil_scoped_release release;
-                return bh::algorithm::sum(
-                    self, flow ? bh::coverage::all : bh::coverage::inner);
+                return histogram_sum(self, flow);
             },
             "flow"_a = false)
 
@@ -250,24 +288,26 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
             "empty",
             [](const histogram_t& self, bool flow) {
                 const py::gil_scoped_release release;
-                return bh::algorithm::empty(
-                    self, flow ? bh::coverage::all : bh::coverage::inner);
+                return histogram_empty(self, flow);
             },
             "flow"_a = false)
 
+        // histogram_reduce/histogram_project dispatch to filled-cells-only
+        // versions for sparse storage; the bh::algorithm versions walk (and
+        // densify) the whole logical grid.
         .def("reduce",
              [](const histogram_t& self, const py::args& args) -> histogram_t {
                  auto commands
                      = py::cast<std::vector<bh::algorithm::reduce_command>>(args);
                  const py::gil_scoped_release release;
-                 return bh::algorithm::reduce(self, commands);
+                 return histogram_reduce(self, commands);
              })
 
         .def("project",
              [](const histogram_t& self, const py::args& values) -> histogram_t {
                  auto cpp_values = py::cast<std::vector<unsigned>>(values);
                  const py::gil_scoped_release release;
-                 return bh::algorithm::project(self, cpp_values);
+                 return histogram_project(self, cpp_values);
              })
 
         .def("fill", &fill<histogram_t>)
@@ -275,6 +315,8 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
         .def(make_pickle<histogram_t>())
 
         ;
+
+    register_sparse_coo<histogram_t>(hist, is_sparse_storage<S>{});
 
     return hist;
 }
