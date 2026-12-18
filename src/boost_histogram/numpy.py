@@ -223,11 +223,14 @@ def histogram(
             else _storage.Int64()
         )
 
+    # Check before fill can broadcast a scalar weight or flatten the weights.
+    shape = np.shape(a)
+    if weights is not None and np.shape(weights) != shape:
+        raise ValueError("weights should have the same shape as a.")
+
     # Unlike histogramdd, np.histogram treats every entry as a 1D sample.
-    if np.ndim(a) > 1:
+    if len(shape) > 1:
         if weights is not None:
-            if np.shape(weights) != np.shape(a):
-                raise ValueError("weights should have the same shape as a.")
             weights = np.ravel(weights)
         a = np.ravel(a)
 
