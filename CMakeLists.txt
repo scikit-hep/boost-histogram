@@ -79,15 +79,17 @@ pybind11_add_module(_core MODULE ${BOOST_HIST_PY_HEADERS} ${BOOST_HIST_PY_SRC} $
 target_include_directories(_core PRIVATE include)
 
 # These are the Boost header-only libraries required by Boost::Histogram
-target_include_directories(
-  _core SYSTEM
-  PUBLIC extern/assert/include
-         extern/config/include
-         extern/core/include
-         extern/histogram/include
-         extern/mp11/include
-         extern/throw_exception/include
-         extern/variant2/include)
+find_package(Boost CONFIG REQUIRED NO_DEFAULT_PATH PATHS "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+message(STATUS "Boost ${Boost_VERSION}")
+target_link_libraries(
+  _core
+  PRIVATE Boost::assert
+          Boost::config
+          Boost::core
+          Boost::histogram
+          Boost::mp11
+          Boost::throw_exception
+          Boost::variant2)
 
 # Support older Windows from newer MSVC
 target_compile_options(_core PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/d2FH4->)
@@ -176,7 +178,27 @@ if(NOT "${CMAKE_CURRENT_SOURCE_DIR}" STREQUAL "${CMAKE_CURRENT_BINARY_DIR}" AND 
 endif()
 
 # Support installing
-install(TARGETS _core DESTINATION "boost_histogram")
+install(
+  TARGETS _core
+  EXPORT boost_histogram
+  DESTINATION "boost_histogram")
+
+# SBOM in the wheel metadata (PEP 770)
+if(DEFINED SKBUILD AND CMAKE_VERSION VERSION_GREATER_EQUAL 4.5)
+  string(REPLACE "+" "%2B" _purl_version "${SKBUILD_PROJECT_VERSION_FULL}")
+  # cmake-format: off
+  install(
+    SBOM boost-histogram
+    EXPORTS boost_histogram
+    NO_PROJECT_METADATA
+    DESTINATION "${SKBUILD_METADATA_DIR}/sboms"
+    VERSION "${SKBUILD_PROJECT_VERSION}"
+    DEFAULT_LICENSE "BSD-3-Clause"
+    DESCRIPTION "The Boost::Histogram Python wrapper."
+    HOMEPAGE_URL "https://github.com/scikit-hep/boost-histogram"
+    PACKAGE_URL "pkg:pypi/boost-histogram@${_purl_version}")
+  # cmake-format: on
+endif()
 
 if(NOT DEFINED SKBUILD)
   install(DIRECTORY "src/boost_histogram" DESTINATION ".")
