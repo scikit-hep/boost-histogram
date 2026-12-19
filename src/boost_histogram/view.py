@@ -102,23 +102,22 @@ class View(np.ndarray[Any, Any]):
                 out_array[...] = reduced
                 return out_array.view(self.__class__)
 
-        # Everything else fills a pre-allocated result of this view's dtype
-        (result,) = (
-            kwargs.pop("out")
-            if "out" in kwargs
-            else [
-                np.empty(
-                    np.broadcast_shapes(*(np.shape(r) for r in raw_inputs)),
-                    self.dtype,
-                )
-            ]
-        )
-        if (
+        masked_mean = (
             isinstance(self, (MeanView, WeightedMeanView))
             and method == "__call__"
             and ufunc in {np.add, np.multiply, np.divide}
             and "where" in kwargs
-        ):
+        )
+        result: np.typing.NDArray[Any]
+        if "out" in kwargs:
+            (result,) = kwargs.pop("out")
+        else:
+            shapes = [raw.shape for raw in raw_inputs]
+            if masked_mean:
+                shapes.append(np.shape(kwargs["where"]))
+            result = np.empty(np.broadcast_shapes(*shapes), self.dtype)
+
+        if masked_mean:
             # Apply mean arithmetic only to selected bins, including when out
             # aliases an input. This also avoids evaluating masked divisors.
             mask = np.zeros(result.shape, dtype=np.bool_)
