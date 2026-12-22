@@ -119,6 +119,7 @@ sdist.exclude = [
   "extern/*/test/**",
   "extern/*/benchmark/**",
   "extern/*/doc/**",
+  "extern/*/example/**",
   "extern/*/examples/**",
   "extern/*/tools/**",
   "extern/*/README.md",
