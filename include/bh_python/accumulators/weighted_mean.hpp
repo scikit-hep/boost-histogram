@@ -66,11 +66,23 @@ struct weighted_mean {
     }
 
     weighted_mean& operator+=(const weighted_mean& rhs) {
-        // Opposite weights can cancel while their squared weights still add.
         if(rhs.sum_of_weights == 0 && rhs.sum_of_weights_squared == 0)
             return *this;
         if(sum_of_weights == 0 && sum_of_weights_squared == 0)
             return *this = rhs;
+
+        // Opposite weights can cancel, which leaves a non-finite mean. Such an
+        // operand contributes only its squared weights.
+        if(rhs.sum_of_weights == 0) {
+            sum_of_weights_squared += rhs.sum_of_weights_squared;
+            return *this;
+        }
+        if(sum_of_weights == 0) {
+            const auto wsum2 = sum_of_weights_squared;
+            *this            = rhs;
+            sum_of_weights_squared += wsum2;
+            return *this;
+        }
 
         const auto mu1 = value;
         const auto mu2 = rhs.value;

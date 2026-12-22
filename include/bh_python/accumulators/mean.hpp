@@ -64,7 +64,7 @@ struct mean {
     mean& operator+=(const mean& rhs) noexcept {
         if(rhs.count == 0)
             return *this;
-        if(*this == mean{})
+        if(count == 0)
             return *this = rhs;
 
         const auto mu1 = value;

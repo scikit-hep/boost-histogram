@@ -371,14 +371,26 @@ class _MeanArithmetic:
         total = n1 + n2
         new_value = _combined_mean(n1, mu1, n2, mu2, total)
 
-        # ``deltas`` uses the *new* value; empty operands contribute nothing.
-        # Compute every field into a fresh array *before* writing, so an
-        # in-place ``v += other`` (where ``out`` aliases ``raw1``) is correct.
-        new_deltas = (
-            raw1[deltas]
-            + raw2[deltas]
-            + n1 * (new_value - mu1) ** 2
-            + n2 * (new_value - mu2) ** 2
+        # ``deltas`` uses the *new* value. Compute every field into a fresh
+        # array *before* writing, so an in-place ``v += other`` (where ``out``
+        # aliases ``raw1``) is correct.
+        with np.errstate(invalid="ignore"):
+            new_deltas = (
+                raw1[deltas]
+                + raw2[deltas]
+                + n1 * (new_value - mu1) ** 2
+                + n2 * (new_value - mu2) ** 2
+            )
+
+        # An operand with zero total weight contributes only its squared
+        # weights: cancelled weights leave a non-finite mean.
+        use2 = (n1 == 0) & (n2 != 0)
+        if weight_sq is not None:
+            use2 |= (n1 == 0) & (raw1[weight_sq] == 0) & (raw2[weight_sq] != 0)
+        use1 = (n2 == 0) & ~use2
+        new_value = np.where(use1, mu1, np.where(use2, mu2, new_value))
+        new_deltas = np.where(
+            use1, raw1[deltas], np.where(use2, raw2[deltas], new_deltas)
         )
         new_weight_sq = None if weight_sq is None else raw1[weight_sq] + raw2[weight_sq]
 
@@ -444,7 +456,11 @@ class _MeanArithmetic:
             self._WEIGHT_SQ_FIELD,
         )
         counts = raw[weight]
-        values = raw["value"]
+        # Cancelled weights leave a non-finite mean, so skip zero-weight bins
+        # unless nothing else is being reduced.
+        skip = (counts == 0) & np.any(counts != 0, axis=axis, keepdims=True)
+        values = np.where(skip, 0.0, raw["value"])
+        old_deltas = np.where(skip, 0.0, raw[deltas])
 
         def reduce(array: Any, *, keep: bool = keepdims) -> Any:
             return np.add.reduce(array, axis=axis, keepdims=keep)  # type: ignore[call-overload]
@@ -461,7 +477,7 @@ class _MeanArithmetic:
             mean_b = np.where(
                 total_b != 0, reduce(counts * values, keep=True) / total_b, 0.0
             )
-            new_deltas = reduce(raw[deltas]) + reduce(counts * (values - mean_b) ** 2)
+            new_deltas = reduce(old_deltas) + reduce(counts * (values - mean_b) ** 2)
 
         out_fields: dict[str, Any] = {
             weight: total,

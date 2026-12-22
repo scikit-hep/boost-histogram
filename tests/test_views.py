@@ -367,6 +367,59 @@ def test_mean_view_combine_large_values_matches_hist(storage):
     assert summed.value == approx([1e307])
 
 
+def test_weighted_mean_combine_cancelled_weights():
+    # Bins: valid, cancelled, empty, cancelled
+    h1 = bh.Histogram(bh.axis.Integer(0, 4), storage=bh.storage.WeightedMean())
+    h1.fill([0, 1, 1, 3, 3], sample=[4, 1, 2, 1, 2], weight=[2, 1, -1, 1, -1])
+    # Bins: cancelled, valid, cancelled, empty
+    h2 = bh.Histogram(bh.axis.Integer(0, 4), storage=bh.storage.WeightedMean())
+    h2.fill([0, 0, 1, 2, 2], sample=[1, 2, 4, 1, 2], weight=[1, -1, 2, 1, -1])
+
+    inplace = h1.view().copy()
+    inplace += h2.view()
+    for result in ((h1 + h2).view(), h1.view() + h2.view(), inplace):
+        np.testing.assert_array_equal(result.sum_of_weights, [2, 2, 0, 0])
+        np.testing.assert_array_equal(result.sum_of_weights_squared, [6, 6, 2, 2])
+        np.testing.assert_array_equal(result.value, [4, 4, -np.inf, -np.inf])
+        np.testing.assert_array_equal(
+            result._sum_of_weighted_deltas_squared, [0, 0, -np.inf, -np.inf]
+        )
+
+
+def test_weighted_mean_view_sum_cancelled_weights():
+    h = bh.Histogram(
+        bh.axis.Integer(0, 2, overflow=False, underflow=False),
+        bh.axis.Integer(0, 3, overflow=False, underflow=False),
+        storage=bh.storage.WeightedMean(),
+    )
+    # Row 0: cancelled, valid, empty. Row 1: only cancelled.
+    h.fill(
+        [0, 0, 0, 0, 1, 1],
+        [0, 0, 1, 1, 0, 0],
+        sample=[1, 2, 3, 5, 1, 2],
+        weight=[1, -1, 2, 2, 1, -1],
+    )
+
+    total = h.view().sum(axis=None)
+    assert total == h.sum()
+    assert total.value == 4
+    assert total.sum_of_weights_squared == 12
+
+    rows = h.view().sum(axis=1).view(type(h.view()))
+    assert rows.value[0] == 4
+    assert rows.sum_of_weights_squared[0] == 10
+    assert rows.sum_of_weights[1] == 0
+    assert rows.sum_of_weights_squared[1] == 2
+    assert np.isnan(rows.variance[1])
+
+
+def test_mean_combine_cancelled_weights():
+    cancelled = bh.accumulators.Mean().fill([1, 2], weight=[1, -1])
+    valid = bh.accumulators.Mean().fill([4, 4])
+    assert cancelled + valid == valid
+    assert valid + cancelled == valid
+
+
 def test_mean_view_iadd(mean_pair):
     h1, h2 = mean_pair
     expected = (h1 + h2).view()

@@ -325,13 +325,18 @@ def test_non_uniform_rebin_profile(storage, weight):
 
 
 def test_rebin_cancelled_weights():
-    h = bh.Histogram(bh.axis.Integer(0, 4), storage=bh.storage.WeightedMean())
+    h = bh.Histogram(bh.axis.Regular(4, 0, 4), storage=bh.storage.WeightedMean())
     h.fill([0, 0, 2, 3, 3], sample=[1, 2, 1, 2, 3], weight=[1, -1, 2, 1, -1])
 
     grouped = h[bh.rebin(groups=[2, 2])]
     assert grouped[0] == h[0]
     assert grouped[1].sum_of_weights == 2
     assert grouped[1].sum_of_weights_squared == 6
+    assert grouped[1].value == 1
+    assert grouped[1]._sum_of_weighted_deltas_squared == 0
+
+    assert h[bh.rebin(2)][1] == grouped[1]
+    assert h[2:4:sum] == grouped[1]
 
 
 # Issue #971
