@@ -110,6 +110,7 @@ histograms can be plotted via any compatible library, such as [mplhep][].
   - `bh.storage.Weight()`: Stores a weight and sum of weights squared.
   - `bh.storage.Mean()`: Accepts a sample and computes the mean of the samples (profile).
   - `bh.storage.WeightedMean()`: Accepts a sample and a weight. It computes the weighted mean of the samples.
+  - `bh.storage.DoubleSparse()`, `Int64Sparse()`, `WeightSparse()`, `MeanSparse()`, `WeightedMeanSparse()`: Store only the filled bins, for very large axis spaces. Use `.to_coo()` instead of `.view()`.
 - Accumulators
   - `bh.accumulator.Sum`: High accuracy sum (Neumaier) - used by the sum method when summing a numerical histogram
   - `bh.accumulator.WeightedSum`: Tracks a weighted sum and variance

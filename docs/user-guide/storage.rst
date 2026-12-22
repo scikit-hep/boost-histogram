@@ -134,14 +134,25 @@ Densifies into a fresh array (works, but allocates the full dense shape):
   ``histogram=``; they return a dense array.
 
 The flattened bin index is the key of a cell, so the total number of bins
-(flow bins included) must fit in ``size_t``. A histogram that is too large, or
-a growing axis that makes it too large, raises ``OverflowError``.
+(flow bins included) must not be more than the ``intptr_t`` maximum (``2**63 - 1`` on
+64-bit platforms). A histogram that is too large, or a growing axis that makes
+it too large, raises ``OverflowError``.
+
+.. warning::
+
+   Do not fill one sparse histogram from several threads at the same time, or
+   read it during a fill in another thread. A fill can reallocate the hash map,
+   so this can crash the interpreter. Use ``h.fill(..., threads=N)``, which is
+   safe (not available for the mean storages), or fill one histogram in each
+   thread and add them.
 
 Unsupported -- raises ``TypeError``:
 
 * ``h.view()`` and ``np.asarray(h)`` -- there is no contiguous buffer to view.
 * Writes: ``h[...] = value`` (filling with ``h.fill(...)`` is the only write path).
 * Scalar ``+`` / ``-`` -- these would add to *every* cell, filling the grid.
+* A scalar divided by a histogram (``2 / h``) -- the empty cells would become
+  infinite.
 * Cell-wise ``*`` / ``/`` between two histograms -- division would fill every
   cell (``0 / 0`` is NaN), so both are refused.
 * Fancy indexing that gathers through a dense view: mixed integer + slice
