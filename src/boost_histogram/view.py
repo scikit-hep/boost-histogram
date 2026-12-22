@@ -113,7 +113,7 @@ class View(np.ndarray[Any, Any]):
             (result,) = kwargs.pop("out")
         else:
             shapes = [raw.shape for raw in raw_inputs]
-            if masked_mean:
+            if "where" in kwargs:
                 shapes.append(np.shape(kwargs["where"]))
             result = np.empty(np.broadcast_shapes(*shapes), self.dtype)
 

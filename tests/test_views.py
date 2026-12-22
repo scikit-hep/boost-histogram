@@ -620,6 +620,26 @@ def test_mean_view_where_expands_result(storage, operation):
     np.testing.assert_array_equal(np.asarray(result), expected)
 
 
+@pytest.mark.parametrize(
+    ("storage", "sample"),
+    [
+        (bh.storage.Weight, None),
+        (bh.storage.Mean, [1.0, 3.0]),
+        (bh.storage.WeightedMean, [1.0, 3.0]),
+    ],
+)
+def test_view_where_broadcasts_result(storage, sample):
+    h = bh.Histogram(bh.axis.Regular(1, 0, 1), storage=storage())
+    h.fill([0.5, 0.5], sample=sample)
+    view = h.view()
+    expected = np.repeat(np.asarray(view * 2), 2)
+    np.testing.assert_array_equal(
+        np.asarray(np.multiply(view, 2, where=[True, True])), expected
+    )
+    with pytest.raises(ValueError):
+        np.multiply(view, 2, out=view, where=[True, True])
+
+
 @pytest.mark.parametrize("storage", [bh.storage.Mean, bh.storage.WeightedMean])
 def test_mean_view_masked_zero_divisor(storage):
     h = bh.Histogram(bh.axis.Regular(2, 0, 2), storage=storage())
