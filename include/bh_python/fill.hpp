@@ -18,12 +18,12 @@
 #include <boost/histogram/detail/accumulator_traits.hpp>
 #include <boost/histogram/detail/axes.hpp>
 #include <boost/histogram/sample.hpp>
-#include <boost/histogram/unlimited_storage.hpp>
 #include <boost/histogram/unsafe_access.hpp>
 #include <boost/histogram/weight.hpp>
 #include <boost/mp11.hpp>
 #include <boost/variant2/variant.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -226,156 +226,50 @@ template <class T, bool ThreadSafe>
 struct is_integer_count<bh::accumulators::count<T, ThreadSafe>> : std::is_integral<T> {
 };
 
-// Storages with integer cells take int64 weights; out-of-range integers raise.
-// Unlimited also takes them, but grows to double for values outside int64.
-template <bool Strict>
-struct integer_weights {};
-
-template <class Storage>
-struct weight_mode {
-    using type
-        = std::conditional_t<is_integer_count<typename Storage::value_type>::value,
-                             integer_weights<true>,
-                             std::false_type>;
-};
-
-template <class Allocator>
-struct weight_mode<bh::unlimited_storage<Allocator>> {
-    using type = integer_weights<false>;
-};
-
-inline const py::object& numpy_integer() {
-    PYBIND11_CONSTINIT static py::gil_safe_call_once_and_store<py::object> storage;
-    return storage
-        .call_once_and_store_result(
-            [] { return py::module_::import("numpy").attr("integer"); })
-        .get_stored();
-}
-
-inline bool is_integer_object(py::handle h) {
-    return py::isinstance<py::int_>(h)
-           || (!py::isinstance<py::float_>(h) && py::isinstance(h, numpy_integer()));
-}
-
-[[noreturn]] inline void throw_weight_overflow() {
-    throw std::overflow_error("integer weight does not fit in int64");
-}
-
-// False if out of range; h must be a Python or NumPy integer
-inline bool to_int64(py::handle h, std::int64_t& out, bool strict) {
-    int overflow      = 0;
-    const long long v = PyLong_AsLongLongAndOverflow(h.ptr(), &overflow);
-    if(v == -1 && PyErr_Occurred() != nullptr)
-        throw py::error_already_set();
-    if(overflow != 0 && strict)
-        throw_weight_overflow();
-    out = v;
-    return overflow == 0;
-}
-
-// False if the weights need the double path
-inline bool to_int64_items(const py::sequence& items,
-                           c_array_t<std::int64_t>& result,
-                           bool strict) {
-    auto* data       = result.mutable_data();
-    bool all_integer = true;
-    for(std::size_t i = 0; i < result.size(); ++i) {
-        const py::object item = items[i];
-        if(!is_integer_object(item)) {
-            if(!strict)
-                return false;
-            // Check later integer weights before falling back to double.
-            all_integer = false;
-        } else if(!to_int64(item, data[i], strict)) {
-            return false;
-        }
-    }
-    return all_integer;
-}
-
-// False if the weights need the double path; out is then unspecified
-inline bool to_int64_array(py::handle original,
-                           const py::array& array,
-                           c_array_t<std::int64_t>& out,
-                           bool strict) {
-    const auto dtype  = array.dtype();
-    const auto kind   = dtype.kind();
-    const auto nbytes = dtype.itemsize();
-    if(kind == 'b' || ((kind == 'i' || kind == 'u') && nbytes <= 8)) {
-        out = py::cast<c_array_t<std::int64_t>>(array);
-        if(kind == 'u' && nbytes == 8) {
-            // Values above the int64 maximum wrap to negative
-            for(std::size_t i = 0; i < out.size(); ++i) {
-                if(out.data()[i] < 0) {
-                    if(strict)
-                        throw_weight_overflow();
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-    if(kind == 'O') {
-        out = c_array_t<std::int64_t>(
-            std::vector<py::ssize_t>(array.shape(), array.shape() + array.ndim()));
-        return to_int64_items(
-            py::cast<py::sequence>(array.attr("ravel")()), out, strict);
-    }
-    if(kind == 'f' && array.ndim() == 1 && !py::isinstance<py::array>(original)
-       && py::isinstance<py::sequence>(original)) {
-        // NumPy can promote mixed signed and unsigned integers to float.
-        const auto items = py::reinterpret_borrow<py::sequence>(original);
-        if(items.size() == static_cast<std::size_t>(array.size())) {
-            out = c_array_t<std::int64_t>(array.size());
-            return to_int64_items(items, out, strict);
-        }
-    }
-    return false;
-}
-
-template <bool Strict>
-integer_weight_t get_weight_impl(py::handle w, integer_weights<Strict>) {
+// Integers must fit in int64; anything else uses the double path
+inline integer_weight_t get_weight_impl(py::handle w, std::true_type) {
     if(w.is_none())
         return {};
 
-    const bool scalar = is_value<double>(w);
-    if(scalar && !py::isinstance<py::array>(w)) {
-        std::int64_t value = 0;
-        // Do not use __array__ here: it can export an unrelated array
-        if(is_integer_object(w) && to_int64(w, value, Strict))
-            return value;
-        return py::cast<double>(w);
+    if(py::isinstance<py::int_>(w)) {
+        const std::int64_t value = PyLong_AsLongLong(w.ptr());
+        if(value == -1 && PyErr_Occurred() != nullptr)
+            throw py::error_already_set();
+        return value;
     }
+
+    const bool scalar = is_value<double>(w);
+    // Do not use __array__ here: it can export an unrelated array
+    if(scalar && !py::isinstance<py::array>(w))
+        return py::cast<double>(w);
 
     const auto array = py::array::ensure(w);
     if(!array)
         return py::cast<c_array_t<double>>(w);
 
-    c_array_t<std::int64_t> exact;
-    if(to_int64_array(w, array, exact, Strict)) {
+    const char kind = array.dtype().kind();
+    if(kind == 'b' || kind == 'i' || kind == 'u') {
+        auto exact = py::cast<c_array_t<std::int64_t>>(array);
+        // Values above the int64 maximum wrap to negative
+        if(kind == 'u'
+           && std::any_of(exact.data(),
+                          exact.data() + exact.size(),
+                          [](std::int64_t v) { return v < 0; }))
+            throw std::overflow_error("integer weight does not fit in int64");
         if(scalar)
             return *exact.data();
         return exact;
     }
+
     if(scalar)
         return py::cast<double>(array);
     return py::cast<c_array_t<double>>(array);
 }
 
-template <bool Strict>
-py::object prepare_weight(py::handle weight) {
-    return variant::visit(
-        overload([](variant::monostate) -> py::object { return py::none(); },
-                 [](std::int64_t value) -> py::object { return py::int_(value); },
-                 [](double value) -> py::object { return py::float_(value); },
-                 [](const py::array& value) -> py::object { return value; }),
-        get_weight_impl(weight, integer_weights<Strict>{}));
-}
-
 template <class Storage>
 auto get_weight(py::kwargs& kwargs) {
     auto w = optional_arg(kwargs, "weight");
-    return get_weight_impl(w, typename weight_mode<Storage>::type{});
+    return get_weight_impl(w, is_integer_count<typename Storage::value_type>{});
 }
 
 inline auto get_sample(const py::handle& s) {

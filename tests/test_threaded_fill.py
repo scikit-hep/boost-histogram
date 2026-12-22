@@ -23,7 +23,6 @@ def fillit(hist, *args, **kwargs):
     [
         np.array([(1 << 63) - 1, -(1 << 63), (1 << 53) + 1, -1], dtype=np.int64),
         np.array([(1 << 63) - 1, (1 << 53) + 1, 0, 3], dtype=np.uint64),
-        [-1, np.uint64((1 << 53) + 1)],
     ],
 )
 def test_threaded_integer_weights(storage, weights):
@@ -33,11 +32,8 @@ def test_threaded_integer_weights(storage, weights):
 
 
 @pytest.mark.parametrize("storage", [bh.storage.Int64, bh.storage.AtomicInt64])
-@pytest.mark.parametrize(
-    "weights",
-    [np.array([7, 1 << 63], dtype=np.uint64), [-1, 1 << 63]],
-)
-def test_threaded_integer_weight_overflow(storage, weights):
+def test_threaded_integer_weight_overflow(storage):
+    weights = np.array([7, 1 << 63], dtype=np.uint64)
     h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
     h.fill(0, weight=3)
     with pytest.raises(OverflowError):

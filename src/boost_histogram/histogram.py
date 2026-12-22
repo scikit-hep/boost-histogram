@@ -1173,14 +1173,7 @@ class Histogram(typing.Generic[S]):
 
         # Convert to NumPy arrays
         args_ars = _fill_cast(args)
-        # Only the histograms that keep integer weights exact have this
-        prepare_weight = getattr(self._hist, "_prepare_weight", None)
-        # Keep sequences intact until the native integer weight conversion.
-        weight_ars = (
-            _fill_cast(weight)
-            if prepare_weight is None or hasattr(weight, "__array__")
-            else weight
-        )
+        weight_ars = _fill_cast(weight, inner=True)
         sample_ars = _fill_cast(sample)
 
         # Broadcast scalar positional args to match sample length when sample is an array.
@@ -1210,9 +1203,6 @@ class Histogram(typing.Generic[S]):
         if self._hist._storage_type in _mean_storages:
             raise RuntimeError("Mean histograms do not support threaded filling")
 
-        if prepare_weight is not None and weight_ars is not None:
-            weight_ars = prepare_weight(weight_ars)
-
         # If everything is scalar, there is only a single fill; threading would
         # incorrectly repeat it, so fill directly instead.
         if (
@@ -1238,7 +1228,17 @@ class Histogram(typing.Generic[S]):
             assert threads is not None
             weights = [weight_ars] * threads
         else:
-            weights = np.array_split(np.asarray(weight_ars), threads)
+            weight_arr = np.asarray(weight_ars)
+            # Check before splitting, so an overflow in one chunk can't leave a
+            # partial fill
+            if (
+                self._hist._storage_type
+                in {_core.storage.int64, _core.storage.atomic_int64}
+                and weight_arr.dtype.kind == "u"
+                and np.any(weight_arr > np.iinfo(np.int64).max)
+            ):
+                raise OverflowError("integer weight does not fit in int64")
+            weights = np.array_split(weight_arr, threads)
 
         samples: list[Any]
         if sample_ars is None or np.ndim(sample_ars) == 0:

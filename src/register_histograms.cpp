@@ -18,14 +18,12 @@ void register_histograms(py::module& hist) {
     register_histogram<storage::int64>(
         hist,
         "any_int64",
-        "N-dimensional histogram for unlimited size data with any axis types.")
-        .def_static("_prepare_weight", &detail::prepare_weight<true>);
+        "N-dimensional histogram for unlimited size data with any axis types.");
 
     register_histogram<storage::unlimited>(
         hist,
         "any_unlimited",
-        "N-dimensional histogram for unlimited size data with any axis types.")
-        .def_static("_prepare_weight", &detail::prepare_weight<false>);
+        "N-dimensional histogram for unlimited size data with any axis types.");
 
     register_histogram<storage::double_>(
         hist,
@@ -36,8 +34,7 @@ void register_histograms(py::module& hist) {
     register_histogram<storage::atomic_int64>(
         hist,
         "any_atomic_int64",
-        "N-dimensional histogram for threadsafe integer data with any axis types.")
-        .def_static("_prepare_weight", &detail::prepare_weight<true>);
+        "N-dimensional histogram for threadsafe integer data with any axis types.");
 
     register_histogram<storage::weight>(
         hist,

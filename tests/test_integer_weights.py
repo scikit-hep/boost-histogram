@@ -42,22 +42,6 @@ def test_representable_unsigned_integer_weight(storage, value, form):
     assert h[0] == value
 
 
-@pytest.mark.parametrize("storage", [*STORAGES, bh.storage.Unlimited])
-def test_mixed_signed_unsigned_weights_remain_exact(storage):
-    h = bh.Histogram(bh.axis.Integer(0, 1), storage=storage())
-    h.fill([0, 0], weight=[np.int64(0), np.uint64(WIDE)])
-    h.fill(0, weight=1)
-    assert h[0] == WIDE + 1
-
-
-@pytest.mark.parametrize("storage", STORAGES)
-def test_mixed_signed_unsigned_weight_overflow(storage):
-    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
-    with pytest.raises(OverflowError):
-        h.fill([0, 1], weight=[-1, 1 << 63])
-    np.testing.assert_array_equal(h.view(), [0, 0])
-
-
 @pytest.mark.parametrize("storage", STORAGES)
 @pytest.mark.parametrize("dtype", [np.int64, np.uint64])
 @pytest.mark.parametrize("reverse", [False, True])
@@ -106,9 +90,8 @@ def test_raw_numeric_array_preserves_scalar_conversion(storage, export):
 
 @pytest.mark.parametrize("storage", STORAGES)
 @pytest.mark.parametrize("dtype", [np.int64, np.uint64])
-@pytest.mark.parametrize("zero_dim", [False, True])
-def test_raw_numpy_integer_scalar(storage, dtype, zero_dim):
-    value = np.array(WIDE, dtype=dtype) if zero_dim else dtype(WIDE)
+def test_raw_zero_dim_integer(storage, dtype):
+    value = np.array(WIDE, dtype=dtype)
     h = bh.Histogram(bh.axis.Integer(0, 1), storage=storage())
     h._hist.fill(0, weight=value)
     assert h[0] == WIDE
@@ -174,16 +157,6 @@ def test_multicell_storage():
 
 
 @pytest.mark.parametrize("storage", STORAGES)
-@pytest.mark.parametrize("value", [WIDE, -WIDE, MINIMUM, MAXIMUM])
-@pytest.mark.parametrize("zero_dim", [False, True])
-def test_object_integer_weights(storage, value, zero_dim):
-    weights = np.array(value if zero_dim else [value, np.int64(3)], dtype=object)
-    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
-    h.fill(0 if zero_dim else [0, 1], weight=weights)
-    assert h[0] == value
-
-
-@pytest.mark.parametrize("storage", STORAGES)
 def test_object_float_weights_use_double(storage):
     h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
     h.fill([0, 1], weight=np.array([2, 1.5], dtype=object))
@@ -201,8 +174,6 @@ def test_object_float_weights_use_double(storage):
         np.array(MAXIMUM + 1, dtype=np.uint64),
         np.array([MAXIMUM + 1], dtype=np.uint64),
         [MAXIMUM + 1],
-        [1 << 64],
-        np.array([1 << 64], dtype=object),
     ],
 )
 def test_integer_weight_overflow(storage, weight):
@@ -213,29 +184,9 @@ def test_integer_weight_overflow(storage, weight):
 
 
 @pytest.mark.parametrize("storage", STORAGES)
-@pytest.mark.parametrize("weights", [[1.5, 1 << 64], [1 << 64, 1.5]])
-def test_mixed_object_integer_weight_overflow(storage, weights):
-    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
-    with pytest.raises(OverflowError):
-        h.fill([0, 1], weight=np.array(weights, dtype=object))
-    np.testing.assert_array_equal(h.view(), [0, 0])
-
-
-@pytest.mark.parametrize(
-    "form",
-    [int, lambda v: [v], lambda v: np.array([v], dtype=object)],
-    ids=["scalar", "list", "object"],
-)
-def test_unlimited_integer_weight(form):
-    # Views convert to double, so check that the cell sums exactly
-    h = bh.Histogram(bh.axis.Integer(0, 1), storage=bh.storage.Unlimited())
-    for value in [1 << 53, 1, 1]:
-        h.fill(0, weight=form(value))
-    assert h[0] == (1 << 53) + 2
-
-
-@pytest.mark.parametrize("weight", [1 << 64, [1 << 64], np.uint64(1 << 63)])
-def test_unlimited_wide_weight_uses_double(weight):
-    h = bh.Histogram(bh.axis.Integer(0, 1), storage=bh.storage.Unlimited())
-    h.fill(0, weight=weight)
-    assert h[0] == float(np.asarray(weight).ravel()[0])
+@pytest.mark.parametrize("weight", [1, [1]])
+def test_small_weight_on_large_total(storage, weight):
+    h = bh.Histogram(bh.axis.Integer(0, 1), storage=storage())
+    h[0] = 1 << 53
+    h.fill([0], weight=weight)
+    assert h[0] == WIDE
