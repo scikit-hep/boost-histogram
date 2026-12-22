@@ -46,6 +46,7 @@ from .view import MeanView, WeightedMeanView, WeightedSumView, _to_view
 
 if TYPE_CHECKING:
     from types import EllipsisType
+    from typing import Protocol
 
     from .typing import (
         Accumulator,
@@ -56,6 +57,9 @@ if TYPE_CHECKING:
         WeightedMean,
         WeightedSum,
     )
+
+    class _UHIConvertible(Protocol):
+        def _to_uhi_(self) -> dict[str, Any]: ...
 
 
 class Kind(enum.StrEnum):
@@ -366,9 +370,24 @@ class Histogram(typing.Generic[S]):
         __dict__: Any = ...,
     ) -> None: ...
 
+    @typing.overload
+    def __init__(
+        self: Histogram[Any],
+        arg: _UHIConvertible,
+        /,
+        *,
+        metadata: Any = ...,
+        __dict__: Any = ...,
+    ) -> None: ...
+
     def __init__(
         self,
-        *axes: Axis | CppAxis | Histogram[Any] | CppHistogram | dict[str, Any],
+        *axes: Axis
+        | CppAxis
+        | Histogram[Any]
+        | CppHistogram
+        | dict[str, Any]
+        | _UHIConvertible,
         storage: S | None = None,
         metadata: Any = NO_METADATA,
         __dict__: Any = None,
