@@ -1892,7 +1892,9 @@ def test_allclose_different_continuous_traits():
     assert not h1.allclose(h2)
 
 
-@pytest.mark.skipif(sys.platform.startswith("emscripten"), reason="needs subprocess")
+@pytest.mark.skipif(
+    sys.platform in {"android", "emscripten", "ios"}, reason="needs subprocess"
+)
 def test_missing_core_hint():
     # Issue #1143 (B10): if the compiled _core module is missing, the import
     # error must include the "did you forget to compile" hint. This only works
