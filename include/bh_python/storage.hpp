@@ -17,21 +17,43 @@
 #include <boost/histogram/unlimited_storage.hpp>
 
 #include <algorithm>
+#include <boost/unordered/unordered_flat_map.hpp>
+
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace storage {
 
+// Sparse storage only allocates cells that are actually filled, by keeping them
+// in a hash map keyed on the (flattened) bin index.
+template <typename T>
+using sparse_map = boost::unordered_flat_map<std::size_t, T>;
+
+template <typename T>
+using sparse_storage = bh::storage_adaptor<sparse_map<T>>;
+
 // Names match Python names
-using int64         = bh::dense_storage<int64_t>;
-using atomic_int64  = bh::dense_storage<bh::accumulators::count<int64_t, true>>;
-using double_       = bh::dense_storage<double>;
-using unlimited     = bh::unlimited_storage<>;
-using weight        = bh::dense_storage<accumulators::weighted_sum<double>>;
-using multi_cell    = bh::multi_cell<double>;
-using mean          = bh::dense_storage<accumulators::mean<double>>;
-using weighted_mean = bh::dense_storage<accumulators::weighted_mean<double>>;
+using int64                = bh::dense_storage<int64_t>;
+using atomic_int64         = bh::dense_storage<bh::accumulators::count<int64_t, true>>;
+using double_              = bh::dense_storage<double>;
+using unlimited            = bh::unlimited_storage<>;
+using weight               = bh::dense_storage<accumulators::weighted_sum<double>>;
+using multi_cell           = bh::multi_cell<double>;
+using mean                 = bh::dense_storage<accumulators::mean<double>>;
+using weighted_mean        = bh::dense_storage<accumulators::weighted_mean<double>>;
+using double_sparse        = sparse_storage<double>;
+using int64_sparse         = sparse_storage<int64_t>;
+using weight_sparse        = sparse_storage<accumulators::weighted_sum<double>>;
+using mean_sparse          = sparse_storage<accumulators::mean<double>>;
+using weighted_mean_sparse = sparse_storage<accumulators::weighted_mean<double>>;
+
+// Scalar type a sparse cell is made of: the cell itself, or double for the
+// accumulators (which are plain structs of doubles).
+template <class T>
+using sparse_scalar_t = std::conditional_t<std::is_arithmetic<T>::value, T, double>;
 
 // Allow repr to show python name
 template <class S>
@@ -79,7 +101,60 @@ inline const char* name<weighted_mean>() {
     return "weighted_mean";
 }
 
+template <>
+inline const char* name<double_sparse>() {
+    return "double_sparse";
+}
+
+template <>
+inline const char* name<int64_sparse>() {
+    return "int64_sparse";
+}
+
+template <>
+inline const char* name<weight_sparse>() {
+    return "weight_sparse";
+}
+
+template <>
+inline const char* name<mean_sparse>() {
+    return "mean_sparse";
+}
+
+template <>
+inline const char* name<weighted_mean_sparse>() {
+    return "weighted_mean_sparse";
+}
+
 } // namespace storage
+
+// Workaround for Boost.Histogram <= 1.93: the map storage cell proxy forwards
+// operator() to itself (endless recursion) instead of to the stored cell, so a
+// fill with a sample never reaches a mean accumulator. Remove this when the
+// fix is in the submodule.
+namespace boost {
+namespace histogram {
+namespace detail {
+
+template <>
+template <class... Ts>
+auto map_impl<::storage::sparse_map<::accumulators::mean<double>>>::reference::
+operator()(const Ts&... args) -> decltype(std::declval<value_type>()(args...)) {
+    using map_type = ::storage::sparse_map<::accumulators::mean<double>>;
+    return static_cast<map_type&>(*map)[idx](args...);
+}
+
+template <>
+template <class... Ts>
+auto map_impl<::storage::sparse_map<::accumulators::weighted_mean<double>>>::reference::
+operator()(const Ts&... args) -> decltype(std::declval<value_type>()(args...)) {
+    using map_type = ::storage::sparse_map<::accumulators::weighted_mean<double>>;
+    return static_cast<map_type&>(*map)[idx](args...);
+}
+
+} // namespace detail
+} // namespace histogram
+} // namespace boost
 
 // It is very important that storages with accumulators have specialized serialization.
 // No specializations needed for dense_storage<ArithmeticType> or unlimited_storage.
@@ -194,6 +269,80 @@ void load(Archive& ar,
     s.resize(static_cast<std::size_t>(a.size() / 4));
     // sadly we cannot move the memory from the numpy array into the vector
     std::copy(a.data(), a.data() + a.size(), reinterpret_cast<double*>(s.data()));
+}
+
+// Sparse storage cannot be flat-serialized: its hash map only holds filled
+// cells. We instead store the logical size plus parallel (key, value) arrays.
+// An accumulator cell takes several consecutive scalars in the value array.
+template <class Archive, class T>
+void save(Archive& ar, const storage::sparse_storage<T>& s, unsigned /* version */) {
+    using scalar = storage::sparse_scalar_t<T>;
+    static_assert(std::is_trivially_copyable<T>::value
+                      && sizeof(T) % sizeof(scalar) == 0,
+                  "sparse cell cannot be fast serialized");
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): T may be scalar
+    constexpr auto width = static_cast<py::ssize_t>(sizeof(T) / sizeof(scalar));
+
+    const auto& map = s.node_access();
+    const auto n    = static_cast<py::ssize_t>(map.size());
+
+    py::array_t<std::uint64_t> keys(n);
+    py::array_t<scalar> values(n * width);
+    auto* kp = keys.mutable_data();
+    auto* vp = values.mutable_data();
+    {
+        const py::gil_scoped_release release;
+        for(const auto& kv : map) {
+            *kp++ = static_cast<std::uint64_t>(kv.first);
+            std::memcpy(vp, &kv.second, sizeof(T));
+            vp += width;
+        }
+    }
+
+    ar << static_cast<std::uint64_t>(s.size());
+    ar << keys;
+    ar << values;
+}
+
+template <class Archive, class T>
+void load(Archive& ar, storage::sparse_storage<T>& s, unsigned /* version */) {
+    using scalar   = storage::sparse_scalar_t<T>;
+    using map_type = ::storage::sparse_map<T>;
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): T may be scalar
+    constexpr auto width = static_cast<py::ssize_t>(sizeof(T) / sizeof(scalar));
+
+    std::uint64_t logical_size = 0;
+    py::array_t<std::uint64_t> keys;
+    py::array_t<scalar> values;
+    ar >> logical_size;
+    ar >> keys;
+    ar >> values;
+    if(values.size() != keys.size() * width)
+        throw std::runtime_error(
+            "sparse: serialized keys and values have different lengths");
+
+    // A pickle from a 64-bit host can address more bins than this one can.
+    const auto size = static_cast<std::size_t>(logical_size);
+    if(static_cast<std::uint64_t>(size) != logical_size)
+        throw std::overflow_error(
+            "sparse: serialized histogram has too many bins for this platform");
+    const auto* kp = keys.data();
+    const auto* vp = values.data();
+    // The arrays are read as plain memory from here on.
+    const py::gil_scoped_release release;
+    if(std::any_of(kp, kp + keys.size(), [logical_size](std::uint64_t key) {
+           return key >= logical_size;
+       }))
+        throw std::runtime_error("sparse: serialized key is outside the histogram");
+
+    s.reset(size);
+    auto& map = static_cast<map_type&>(s);
+    map.reserve(static_cast<std::size_t>(keys.size()));
+    for(py::ssize_t i = 0; i < keys.size(); ++i, vp += width) {
+        T cell;
+        std::memcpy(static_cast<void*>(&cell), vp, sizeof(T));
+        map.emplace(static_cast<std::size_t>(kp[i]), cell);
+    }
 }
 
 namespace pybind11 {

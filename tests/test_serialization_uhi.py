@@ -834,6 +834,11 @@ def test_from_uhi_structure_only_no_error() -> None:
         pytest.param(bh.storage.Weight(), id="weight"),
         pytest.param(bh.storage.Mean(), id="mean"),
         pytest.param(bh.storage.WeightedMean(), id="weighted_mean"),
+        pytest.param(bh.storage.DoubleSparse(), id="double_sparse"),
+        pytest.param(bh.storage.Int64Sparse(), id="int64_sparse"),
+        pytest.param(bh.storage.WeightSparse(), id="weight_sparse"),
+        pytest.param(bh.storage.MeanSparse(), id="mean_sparse"),
+        pytest.param(bh.storage.WeightedMeanSparse(), id="weighted_mean_sparse"),
     ],
 )
 @pytest.mark.parametrize(
@@ -860,7 +865,7 @@ def test_to_uhi_matches_uhi_schema(
         bh.axis.IntCategory([1, 2]),
         storage=storage_type,
     )
-    if isinstance(storage_type, (bh.storage.Mean, bh.storage.WeightedMean)):
+    if h.kind is bh.Kind.MEAN:
         h.fill([0.1, 0.5, 0.5], [1, 2, 2], sample=[1.0, 2.0, 3.0])
     else:
         h.fill([0.1, 0.5, 0.5], [1, 2, 2])

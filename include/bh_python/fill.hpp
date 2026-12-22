@@ -8,6 +8,7 @@
 #include <bh_python/pybind11.hpp>
 
 #include <bh_python/axis.hpp>
+#include <bh_python/histogram.hpp>
 #include <bh_python/kwargs.hpp>
 #include <bh_python/overload.hpp>
 #include <bh_python/vector_string_caster.hpp>
@@ -314,6 +315,9 @@ template <class Histogram>
 Histogram& fill(Histogram& self, const py::args& args, py::kwargs kwargs) {
     using value_type = typename Histogram::value_type;
     using traits     = bh::detail::accumulator_traits<value_type>;
+    // A failed growth leaves axes that the keys cannot index; do not fill them.
+    detail::check_sparse_grid(bh::unsafe_access::axes(self),
+                              is_sparse_storage<typename Histogram::storage_type>{});
     detail::fill_impl(traits{},
                       self,
                       detail::get_vargs(bh::unsafe_access::axes(self), args),
