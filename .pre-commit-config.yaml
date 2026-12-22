@@ -49,6 +49,13 @@ repos:
         files: ^(src|examples)
         additional_dependencies: [numpy~=2.4.0, pytest, uhi]
 
+  - repo: https://github.com/pyrefly-org/pyrefly-pre-commit
+    rev: "1.5.3"
+    hooks:
+      - id: pyrefly-coverage-check
+        files: ^src/
+        args: [--public-only, src/boost_histogram]
+
   - repo: https://github.com/henryiii/flake8-lazy
     rev: v1.0.0
     hooks:

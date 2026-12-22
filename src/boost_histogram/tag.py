@@ -48,7 +48,7 @@ class Locator:
         if not isinstance(offset, int):
             raise TypeError("The offset must be an integer")
 
-        self.offset = offset
+        self.offset: int = offset
 
     def __add__(self, offset: int) -> Self:
         other = copy.copy(self)
@@ -77,7 +77,7 @@ class loc(Locator):
 
     def __init__(self, value: str | float, offset: int = 0) -> None:
         super().__init__(offset)
-        self.value = value
+        self.value: str | float = value
 
     def _print_self_(self) -> str:
         return f"({self.value})"
@@ -112,7 +112,7 @@ class at:
     __slots__ = ("value",)
 
     def __init__(self, value: int) -> None:
-        self.value = value
+        self.value: int = value
 
     def __call__(self, axis: AxisLike) -> int:  # noqa: ARG002
         return self.value
@@ -155,10 +155,10 @@ class rebin:
             msg = "A factor cannot be combined with an axis; use groups= or edges= with axis= instead"
             raise ValueError(msg)
 
-        self.groups = groups
-        self.edges = edges
-        self.axis = axis
-        self.factor = factor
+        self.groups: Sequence[int] | None = groups
+        self.edges: Sequence[int | float] | None = edges
+        self.axis: PlottableAxis | None = axis
+        self.factor: int | None = factor
 
     def __repr__(self) -> str:
         repr_str = f"{self.__class__.__name__}"
