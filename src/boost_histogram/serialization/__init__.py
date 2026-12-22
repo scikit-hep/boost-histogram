@@ -169,6 +169,11 @@ def from_uhi(data: dict[str, Any], /) -> histogram.Histogram[Any]:
             case _:
                 cells[:] = raw_cells
         h._hist._from_coo(indices, cells, True)  # type: ignore[attr-defined]
+        # After _from_coo, which gives the error for an out of range index.
+        if axes and n_cells > 1:
+            keys = np.ravel_multi_index(tuple(indices), h.axes.extent)
+            if np.unique(keys).size != n_cells:
+                raise ValueError("Sparse storage index has duplicate cells")
         return h
 
     # Check if storage has data (if not, it's a structure-only histogram)

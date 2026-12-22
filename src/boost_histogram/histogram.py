@@ -941,6 +941,11 @@ class Histogram(typing.Generic[S]):
         # Division is not commutative, so unlike __rmul__ this cannot defer to
         # the forward operator: divide other by each cell. Promote integer
         # storages to Double first, matching __itruediv__.
+        self._refuse_sparse(
+            "division by a histogram",
+            "the empty cells would not stay zero. Densify with .values() or use "
+            "a dense storage.",
+        )
         result = self.copy(deep=False)
         result._convert_int_storage_to_double()
         view = result.view(flow=True)

@@ -330,6 +330,13 @@ def test_scalar_add_sub_refused(op):
         fn(h, 2.0)
 
 
+def test_scalar_divided_by_sparse_refused():
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.Int64Sparse())
+    h.fill([1.5])
+    with pytest.raises(TypeError, match="does not support division by a histogram"):
+        2 / h
+
+
 def _mixed_axes_hist():
     h = bh.Histogram(
         bh.axis.Regular(5, 0, 5),
@@ -1015,6 +1022,20 @@ def test_uhi_sparse_without_writer_info(sparse_storage, dense_storage, w, s):
     result = from_uhi(remove_writer_info(to_uhi(sparse), library=None))
     assert result.storage_type is sparse_storage
     _assert_matches_dense(result, from_uhi(to_uhi(dense)))
+
+
+@pytest.mark.parametrize("values", [[1.0, 2.0, 3.0], [1.0, 2.0, 0.0]])
+def test_uhi_sparse_duplicate_index_raises(values):
+    h = bh.Histogram(
+        bh.axis.Regular(4, 0, 4),
+        bh.axis.Regular(3, 0, 3),
+        storage=bh.storage.DoubleSparse(),
+    )
+    data = to_uhi(h)
+    data["storage"]["index"] = np.array([[1, 2, 1], [3, 3, 3]])
+    data["storage"]["values"] = np.array(values)
+    with pytest.raises(ValueError, match="duplicate"):
+        from_uhi(data)
 
 
 @all_sparse
