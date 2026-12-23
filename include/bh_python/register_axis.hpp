@@ -166,7 +166,10 @@ inline py::array_t<std::int64_t> category_index_elements(const py::object& arg,
         int overflow = 0;
         const auto v = PyLong_AsLongLongAndOverflow(index.ptr(), &overflow);
         // Map values outside int64 to an index that is out of range.
-        op[i] = overflow > 0 ? size : overflow < 0 ? -1 : v;
+        if(overflow != 0)
+            op[i] = overflow > 0 ? size : -1;
+        else
+            op[i] = v;
     }
     return out;
 }
