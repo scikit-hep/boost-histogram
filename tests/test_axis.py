@@ -846,7 +846,6 @@ class TestCategory(Axis):
         for i, r in enumerate(ref):
             assert a.value(i) == r
         assert a.value(range(3)) == approx(ref)
-        assert a.value(3) is None
         values = a.value([[2, 0], [1, 1]])
         assert isinstance(values, np.ndarray)
         assert values.tolist() == [[ref[2], ref[0]], [ref[1], ref[1]]]
@@ -854,13 +853,12 @@ class TestCategory(Axis):
             assert values.dtype == np.dtypes.StringDType()
         else:
             assert values.dtype == np.int32
-        for past_end in ((0, 3), [[2, 0], [3, 1]], np.array([2**40])):
+        for past_end in (3, 2**40, (0, 3), [[2, 0], [3, 1]], np.array([2**40])):
             with pytest.raises(IndexError):
                 a.value(past_end)
         assert a.value(np.int64(1)) == ref[1]
         assert a.value(np.array(1)) == ref[1]
         assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
-        assert a.value(2**40) is None
         empty = a.value([])
         assert empty.shape == (0,)
         assert empty.dtype == values.dtype
@@ -886,8 +884,10 @@ class TestCategory(Axis):
             strings.value(indices)
         with pytest.raises(IndexError):
             integers.value(indices)
-        assert strings.value(indices[1]) is None
-        assert integers.value(2**64) is None
+        with pytest.raises(IndexError):
+            strings.value(indices[1])
+        with pytest.raises(IndexError):
+            integers.value(2**64)
 
     @pytest.mark.parametrize("ref", [[1, 2, 3], "ABC"])
     def test_edges_centers_widths(self, ref, growth):

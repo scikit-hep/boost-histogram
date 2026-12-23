@@ -173,15 +173,14 @@ class Axis:
 
     def value(
         self, index: np.typing.ArrayLike
-    ) -> float | int | str | np.typing.NDArray[Any] | None:
+    ) -> float | int | str | np.typing.NDArray[Any]:
         """
         Return the value at an index or an array of values with the same shape
         as the input. Continuous axes accept fractional indices.
 
-        Category axes require integer indices. Negative indices raise IndexError.
-        A scalar index past the end returns None, but an array with an index past
-        the end raises IndexError. Arrays are int32 for IntCategory and
-        StringDType for StrCategory.
+        Category axes require integer indices, and raise IndexError if an index
+        is out of range. Arrays are int32 for IntCategory and StringDType for
+        StrCategory.
         """
 
         return self._ax.value(index)  # type: ignore[no-any-return]

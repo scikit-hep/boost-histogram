@@ -116,7 +116,6 @@ auto vectorize_value(T input) {
 }
 
 namespace detail {
-// past the end: None for a scalar, IndexError for an array
 template <class A, class Value>
 auto category_value_element(Value value, std::true_type /* object result */) {
     return [value](const A* self, std::int64_t i) -> PyObject* {
@@ -164,10 +163,9 @@ auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int
             const auto i = PyNumber_AsSsize_t(arg.ptr(), nullptr);
             if(i == -1 && PyErr_Occurred())
                 throw py::error_already_set();
-            if(i < 0)
+            if(i < 0 || i >= self.size())
                 throw py::index_error("category index out of range");
-            return i < self.size() ? py::cast(value(self, static_cast<int>(i)))
-                                   : py::none();
+            return py::cast(value(self, static_cast<int>(i)));
         }
         const auto kind = array ? array.dtype().kind() : '\0';
         if(!array || (array.size() != 0 && kind != 'i' && kind != 'u'))
