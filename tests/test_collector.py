@@ -277,3 +277,18 @@ def test_to_coo(flow):
     assert_array_equal(values[0], [1.0, 2.0])
     assert_array_equal(values[1], [3.0])
     assert len(values) == len(expected)
+
+
+def test_reverse_division_raises():
+    h = _filled_1d()
+    with pytest.raises(NotImplementedError):
+        10 / h
+
+
+def test_self_addition_duplicates():
+    h = bh.Histogram(bh.axis.Regular(2, 0, 2), storage=bh.storage.Collector())
+    values = np.arange(1000.0)
+    h.fill(np.zeros(1000), sample=values)
+    h += h
+    assert_array_equal(h[0], np.concatenate([values, values]))
+    assert len(h[1]) == 0

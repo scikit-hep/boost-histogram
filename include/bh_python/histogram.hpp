@@ -621,6 +621,30 @@ void histogram_iadd(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
     lhs += rhs;
 }
 
+/// A collector cell appends with std::vector::insert, which must not be given
+/// a range of the same vector. Add a copy when the operands are one histogram.
+template <class H>
+void collector_iadd(H& lhs, const H& rhs) {
+    if(&lhs == &rhs) {
+        const H copy(rhs);
+        lhs += copy;
+    } else {
+        lhs += rhs;
+    }
+}
+
+template <class A>
+void histogram_iadd(bh::histogram<A, storage::collector>& lhs,
+                    const bh::histogram<A, storage::collector>& rhs) {
+    collector_iadd(lhs, rhs);
+}
+
+template <class A>
+void histogram_iadd(bh::histogram<A, storage::weighted_collector>& lhs,
+                    const bh::histogram<A, storage::weighted_collector>& rhs) {
+    collector_iadd(lhs, rhs);
+}
+
 template <class A, class S>
 void histogram_isub(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
     lhs -= rhs;

@@ -1024,6 +1024,10 @@ class Histogram(typing.Generic[S]):
             "the empty cells would not stay zero. Densify with .values() or use "
             "a dense storage.",
         )
+        if isinstance(self._hist, _collector_hists):
+            # The collector views return copies, so the result cannot be written back.
+            msg = f"{self.storage_type.__name__} storage does not support the '/' operation with arrays or scalars"
+            raise NotImplementedError(msg)
         result = self.copy(deep=False)
         result._convert_int_storage_to_double()
         view = result.view(flow=True)

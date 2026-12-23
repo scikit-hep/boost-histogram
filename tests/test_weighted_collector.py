@@ -340,3 +340,19 @@ def test_to_coo():
     assert len(values) == 2
     assert_array_equal(values[0], np.array([(1.0, 0.5), (2.0, 1.5)], dtype=ENTRY_DTYPE))
     assert_array_equal(values[1], np.array([(3.0, 2.5)], dtype=ENTRY_DTYPE))
+
+
+def test_reverse_division_raises():
+    h = _filled_1d()
+    with pytest.raises(NotImplementedError):
+        10 / h
+
+
+def test_self_addition_duplicates():
+    h = bh.Histogram(bh.axis.Regular(2, 0, 2), storage=bh.storage.WeightedCollector())
+    values = np.arange(1000.0)
+    h.fill(np.zeros(1000), sample=values, weight=values + 0.5)
+    h += h
+    assert_array_equal(h[0].value, np.concatenate([values, values]))
+    assert_array_equal(h[0].weight, np.concatenate([values, values]) + 0.5)
+    assert len(h[1]) == 0
