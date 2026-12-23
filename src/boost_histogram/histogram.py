@@ -775,7 +775,10 @@ class Histogram(typing.Generic[S]):
         if not self.ndim:
             # np.nonzero needs at least one dimension.
             view = view[..., np.newaxis]
-        if view.dtype.names:
+        if isinstance(self._hist, _collector_hists):
+            # Cells are ragged arrays; a cell is filled if it is not empty.
+            filled = np.frompyfunc(len, 1, 1)(view).astype(bool)
+        elif view.dtype.names:
             filled = np.logical_or.reduce(
                 [view[name] != 0 for name in view.dtype.names]
             )
@@ -809,6 +812,9 @@ class Histogram(typing.Generic[S]):
         For :class:`~boost_histogram.storage.MultiCell`, a cell is filled if any
         of its entries is not zero, and ``values`` has the entry index as its
         first dimension, like :meth:`view`.
+
+        For the collector storages, a cell is filled if it is not empty, and
+        ``values`` is an object array of per-cell arrays, like :meth:`view`.
 
         :param flow: If True, include flow bins, with indices running over the
             with-flow grid (underflow at 0); if False (default), flow cells are

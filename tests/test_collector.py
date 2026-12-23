@@ -262,3 +262,18 @@ def test_values_equality_copy_pickle():
 def test_values_in_accumulators():
     assert V is bh.accumulators.Values
     assert V.__module__ == "boost_histogram.accumulators"
+
+
+@pytest.mark.parametrize("flow", [False, True])
+def test_to_coo(flow):
+    h = bh.Histogram(
+        bh.axis.Regular(3, 0, 3), bh.axis.Integer(0, 2), storage=bh.storage.Collector()
+    )
+    h.fill([0, 0, 2, 9], [0, 0, 1, 1], sample=[1.0, 2.0, 3.0, 4.0])
+    indices, values = h.to_coo(flow=flow)
+    off = 1 if flow else 0
+    expected = [[0, 0], [2, 1], [3, 1]] if flow else [[0, 0], [2, 1]]
+    assert (np.transpose(indices) - off).tolist() == expected
+    assert_array_equal(values[0], [1.0, 2.0])
+    assert_array_equal(values[1], [3.0])
+    assert len(values) == len(expected)

@@ -330,3 +330,13 @@ def test_weighted_values_equality_copy_pickle():
 def test_weighted_values_in_accumulators():
     assert WV is bh.accumulators.WeightedValues
     assert WV.__module__ == "boost_histogram.accumulators"
+
+
+def test_to_coo():
+    h2 = bh.Histogram(bh.axis.Regular(4, 0, 4), storage=bh.storage.WeightedCollector())
+    h2.fill([0, 0, 2], sample=[1.0, 2.0, 3.0], weight=[0.5, 1.5, 2.5])
+    indices, values = h2.to_coo()
+    assert_array_equal(indices[0], [0, 2])
+    assert len(values) == 2
+    assert_array_equal(values[0], np.array([(1.0, 0.5), (2.0, 1.5)], dtype=ENTRY_DTYPE))
+    assert_array_equal(values[1], np.array([(3.0, 2.5)], dtype=ENTRY_DTYPE))
