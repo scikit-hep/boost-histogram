@@ -116,16 +116,13 @@ auto vectorize_value(T input) {
 }
 
 namespace detail {
-// past the end: None for a scalar or a string array (StringDType with
-// na_object=None); IndexError for an int array
+// past the end: None for a scalar, IndexError for an array
 template <class A, class Value>
 auto category_value_element(Value value, std::true_type /* object result */) {
     return [value](const A* self, std::int64_t i) -> PyObject* {
-        if(i < 0)
+        if(i < 0 || i >= self->size())
             throw py::index_error("category index out of range");
-        if(i < self->size())
-            return py::cast(value(*self, static_cast<int>(i))).release().ptr();
-        return py::none().release().ptr();
+        return py::cast(value(*self, static_cast<int>(i))).release().ptr();
     };
 }
 
@@ -140,8 +137,7 @@ auto category_value_element(Value value, std::false_type /* object result */) {
 
 inline py::object category_value_result(const py::object& result,
                                         std::true_type /* object result */) {
-    const auto dtype = py::module_::import("numpy.dtypes")
-                           .attr("StringDType")(py::arg("na_object") = py::none());
+    const auto dtype = py::module_::import("numpy.dtypes").attr("StringDType")();
     return result.attr("astype")(dtype);
 }
 

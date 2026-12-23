@@ -179,9 +179,9 @@ class Axis:
         as the input. Continuous axes accept fractional indices.
 
         Category axes require integer indices. Negative indices raise IndexError.
-        A scalar index past the end returns None. For arrays, StrCategory uses
-        StringDType with None for missing values. IntCategory returns an int32
-        array and raises IndexError for indices past the end.
+        A scalar index past the end returns None, but an array with an index past
+        the end raises IndexError. Arrays are int32 for IntCategory and
+        StringDType for StrCategory.
         """
 
         return self._ax.value(index)  # type: ignore[no-any-return]
