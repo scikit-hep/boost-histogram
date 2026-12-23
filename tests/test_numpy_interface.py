@@ -196,6 +196,27 @@ def test_histogram_weights_shape_before_flattening(a, weights):
         bh.numpy.histogram(a, weights=weights)
 
 
+@pytest.mark.parametrize("shape", [(6,), (2, 3)])
+def test_histogram_multicell_weights(shape):
+    a = np.arange(6).reshape(shape)
+    weights = np.arange(12).reshape(*shape, 2)
+    storage = bh.storage.MultiCell(2)
+    values, edges = bh.numpy.histogram(a, bins=3, weights=weights, storage=storage)
+
+    for i in range(2):
+        expected, expected_edges = np.histogram(a, bins=3, weights=weights[..., i])
+        assert values[i] == approx(expected)
+        assert edges == approx(expected_edges)
+
+
+@pytest.mark.parametrize("weights", [2.0, np.ones(3), np.ones((2, 2))])
+def test_histogram_multicell_weights_shape(weights):
+    with pytest.raises(ValueError, match="same shape"):
+        bh.numpy.histogram(
+            np.arange(3), weights=weights, storage=bh.storage.MultiCell(2)
+        )
+
+
 def test_histogram_nans():
     x = np.array([0, 1, 2, 3, np.nan])
 

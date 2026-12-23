@@ -225,13 +225,19 @@ def histogram(
 
     # Check before fill can broadcast a scalar weight or flatten the weights.
     shape = np.shape(a)
-    if weights is not None and np.shape(weights) != shape:
-        raise ValueError("weights should have the same shape as a.")
+    # MultiCell weights have the cells as an extra last dimension.
+    multi_cell = isinstance(storage, _storage.MultiCell)
+    if weights is not None:
+        weights_shape = np.shape(weights)
+        if (weights_shape[:-1] if multi_cell else weights_shape) != shape:
+            raise ValueError("weights should have the same shape as a.")
 
     # Unlike histogramdd, np.histogram treats every entry as a 1D sample.
     if len(shape) > 1:
         if weights is not None:
-            weights = np.ravel(weights)
+            weights = np.reshape(
+                weights, (-1, np.shape(weights)[-1]) if multi_cell else -1
+            )
         a = np.ravel(a)
 
     if isinstance(bins, str):
