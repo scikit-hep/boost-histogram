@@ -136,7 +136,8 @@ auto category_value_element(Value value, std::false_type /* object result */) {
 
 /// Convert each element with __index__. NumPy infers float64 or object for some
 /// sequences that hold only integers, like mixed signed and unsigned scalars.
-inline py::array category_index_elements(const py::object& arg, int size) {
+inline py::array_t<std::int64_t> category_index_elements(const py::object& arg,
+                                                         int size) {
     const auto type_error = [&arg] {
         return py::type_error(
             py::str("category indices must be integers, not {}").format(arg));
@@ -167,7 +168,7 @@ inline py::array category_index_elements(const py::object& arg, int size) {
         // Map values outside int64 to an index that is out of range.
         op[i] = overflow > 0 ? size : overflow < 0 ? -1 : v;
     }
-    return std::move(out);
+    return out;
 }
 
 inline py::object category_value_result(const py::object& result,
