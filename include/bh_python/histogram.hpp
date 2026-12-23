@@ -8,6 +8,7 @@
 #include <bh_python/pybind11.hpp>
 
 #include <bh_python/accumulators/mean.hpp>
+#include <bh_python/accumulators/merge_bins.hpp>
 #include <bh_python/accumulators/weighted_mean.hpp>
 #include <bh_python/accumulators/weighted_sum.hpp>
 #include <bh_python/axis.hpp>
@@ -22,6 +23,7 @@
 #include <boost/histogram/detail/index_translator.hpp>
 #include <boost/histogram/detail/static_if.hpp>
 #include <boost/histogram/histogram.hpp>
+#include <boost/histogram/indexed.hpp>
 #include <boost/histogram/unsafe_access.hpp>
 
 #include <algorithm>
@@ -494,6 +496,29 @@ void histogram_from_coo(bh::histogram<A, storage::sparse_storage<T>>& h,
 template <class A, class S>
 auto histogram_sum(const bh::histogram<A, S>& h, bool flow) {
     return bh::algorithm::sum(h, flow ? bh::coverage::all : bh::coverage::inner);
+}
+
+/// Like bh::algorithm::sum, but independent of the bin order for means.
+template <class H>
+auto histogram_sum_means(const H& h, bool flow) {
+    accumulators::bin_merger<typename H::value_type> merger;
+    if(flow)
+        for(auto&& x : h)
+            merger += x;
+    else
+        for(auto&& x : bh::indexed(h))
+            merger += *x;
+    return merger.result();
+}
+
+template <class A>
+auto histogram_sum(const bh::histogram<A, storage::mean>& h, bool flow) {
+    return histogram_sum_means(h, flow);
+}
+
+template <class A>
+auto histogram_sum(const bh::histogram<A, storage::weighted_mean>& h, bool flow) {
+    return histogram_sum_means(h, flow);
 }
 
 /// The storage iterator of a map-backed histogram visits every *logical* cell

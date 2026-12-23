@@ -6,6 +6,7 @@
 #include <bh_python/pybind11.hpp>
 
 #include <bh_python/accumulators/mean.hpp>
+#include <bh_python/accumulators/merge_bins.hpp>
 #include <bh_python/accumulators/ostream.hpp>
 #include <bh_python/accumulators/weighted_mean.hpp>
 #include <bh_python/accumulators/weighted_sum.hpp>
@@ -13,6 +14,8 @@
 #include <bh_python/register_accumulator.hpp>
 #include <boost/histogram/accumulators/sum.hpp>
 #include <pybind11/operators.h>
+
+#include <vector>
 
 namespace {
 /// The mean fill can be implemented once. (sum fill varies slightly)
@@ -43,17 +46,24 @@ decltype(auto) make_mean_call() {
     };
 }
 
+/// Merge accumulators along the first axis.
 template <class T>
 void register_merge(py::module& mod) {
     using array = py::array_t<T, py::array::c_style>;
-    mod.def("_merge", [](const array& lhs, const array& rhs) {
-        const auto shape = lhs.request().shape;
-        if(shape != rhs.request().shape)
-            throw py::value_error("Accumulator arrays must have the same shape");
+    mod.def("_merge", [](const array& bins) {
+        if(bins.ndim() == 0)
+            throw py::value_error("Accumulator array must have at least one dimension");
+        const std::vector<py::ssize_t> shape(bins.shape() + 1,
+                                             bins.shape() + bins.ndim());
         py::array_t<T> result(shape);
-        for(py::ssize_t i = 0; i < lhs.size(); ++i) {
-            result.mutable_data()[i] = lhs.data()[i];
-            result.mutable_data()[i] += rhs.data()[i];
+        const auto size  = result.size();
+        const auto* data = bins.data();
+        auto* out        = result.mutable_data();
+        for(py::ssize_t i = 0; i < size; ++i) {
+            accumulators::bin_merger<T> merger;
+            for(py::ssize_t j = 0; j < bins.shape(0); ++j)
+                merger += data[(j * size) + i];
+            out[i] = merger.result();
         }
         return result;
     });

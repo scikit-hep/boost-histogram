@@ -383,7 +383,8 @@ class _MeanArithmetic:
             )
 
         # An operand with zero total weight contributes only its squared
-        # weights: cancelled weights leave a non-finite mean.
+        # weights: cancelled weights leave a non-finite mean. A NaN mean marks
+        # samples lost in an earlier merge, so it must propagate.
         use2 = (n1 == 0) & (n2 != 0)
         if weight_sq is not None:
             use2 |= (n1 == 0) & (raw1[weight_sq] == 0) & (raw2[weight_sq] != 0)
@@ -392,6 +393,13 @@ class _MeanArithmetic:
         new_deltas = np.where(
             use1, raw1[deltas], np.where(use2, raw2[deltas], new_deltas)
         )
+        lost = (
+            ((n1 == 0) & np.isnan(mu1))
+            | ((n2 == 0) & np.isnan(mu2))
+            | ((total == 0) & (n1 != 0) & (n2 != 0))
+        )
+        new_value = np.where(lost, np.nan, new_value)
+        new_deltas = np.where(lost, np.nan, new_deltas)
         new_weight_sq = None if weight_sq is None else raw1[weight_sq] + raw2[weight_sq]
 
         out[weight] = total

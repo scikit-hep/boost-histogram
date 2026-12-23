@@ -15,6 +15,7 @@
 #include <boost/core/nvp.hpp>
 #include <boost/histogram/weight.hpp>
 
+#include <cmath>
 #include <limits>
 
 namespace accumulators {
@@ -62,10 +63,16 @@ struct mean {
     }
 
     mean& operator+=(const mean& rhs) noexcept {
-        if(rhs.count == 0)
+        // A zero count with a NaN mean marks samples lost in an earlier merge.
+        if(count == 0 || rhs.count == 0) {
+            const bool lost = (count == 0 && std::isnan(value))
+                              || (rhs.count == 0 && std::isnan(rhs.value));
+            if(rhs.count != 0)
+                *this = rhs;
+            if(lost)
+                set_mean_lost();
             return *this;
-        if(count == 0)
-            return *this = rhs;
+        }
 
         const auto mu1 = value;
         const auto mu2 = rhs.value;
@@ -73,6 +80,11 @@ struct mean {
         const auto n2  = rhs.count;
 
         count += rhs.count;
+        if(count == 0) {
+            set_mean_lost();
+            return *this;
+        }
+
         value = detail::combined_mean(n1, mu1, n2, mu2, count);
         _sum_of_deltas_squared += rhs._sum_of_deltas_squared;
         _sum_of_deltas_squared
@@ -105,6 +117,11 @@ struct mean {
         ar& boost::make_nvp("count", count);
         ar& boost::make_nvp("value", value);
         ar& boost::make_nvp("_sum_of_deltas_squared", _sum_of_deltas_squared);
+    }
+
+    void set_mean_lost() noexcept {
+        value                  = std::numeric_limits<value_type>::quiet_NaN();
+        _sum_of_deltas_squared = value;
     }
 
     value_type count{};
