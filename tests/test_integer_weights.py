@@ -183,6 +183,19 @@ def test_integer_weight_overflow(storage, weight):
     assert h[0] == 0
 
 
+# NumPy gives these sequences an object or a float dtype
+@pytest.mark.parametrize("storage", [*STORAGES, bh.storage.Int64Sparse])
+@pytest.mark.parametrize(
+    "weight",
+    [[1 << 64], [-1, MAXIMUM + 1], (MINIMUM - 1, 1), [True, 1 << 64]],
+)
+def test_integer_sequence_weight_overflow(storage, weight):
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
+    with pytest.raises(OverflowError):
+        h.fill([0] * len(weight), weight=weight)
+    assert h.sum(flow=True) == 0
+
+
 @pytest.mark.parametrize("storage", STORAGES)
 @pytest.mark.parametrize("weight", [1, [1]])
 def test_small_weight_on_large_total(storage, weight):

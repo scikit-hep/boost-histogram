@@ -41,6 +41,17 @@ def test_threaded_integer_weight_overflow(storage):
     np.testing.assert_array_equal(h.view(), [3, 0])
 
 
+def test_threaded_sparse_integer_weight_overflow():
+    weights = np.array([7, 1 << 63], dtype=np.uint64)
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=bh.storage.Int64Sparse())
+    h.fill(0, weight=3)
+    with pytest.raises(OverflowError):
+        h.fill([0, 1], weight=weights, threads=2)
+    indices, values = h.to_coo()
+    np.testing.assert_array_equal(indices[0], [0])
+    np.testing.assert_array_equal(values, [3])
+
+
 @pytest.mark.benchmark(group="threaded-fill-1d")
 @pytest.mark.parametrize("threads", [1, 4], ids=lambda x: f"threads={x}")
 # @pytest.mark.parametrize("atomic", [True, False], ids=["atomic", "double"])
