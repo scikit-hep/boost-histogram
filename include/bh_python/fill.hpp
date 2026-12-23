@@ -14,6 +14,7 @@
 #include <bh_python/vector_string_caster.hpp>
 
 #include <boost/core/ignore_unused.hpp>
+#include <boost/histogram/accumulators/count.hpp>
 #include <boost/histogram/detail/accumulator_traits.hpp>
 #include <boost/histogram/detail/axes.hpp>
 #include <boost/histogram/sample.hpp>
@@ -22,6 +23,7 @@
 #include <boost/mp11.hpp>
 #include <boost/variant2/variant.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -169,6 +171,11 @@ using arg_t = variant::variant<double,
                                c_array_t<std::string>>;
 
 using weight_t = variant::variant<variant::monostate, double, c_array_t<double>>;
+using integer_weight_t = variant::variant<variant::monostate,
+                                          double,
+                                          c_array_t<double>,
+                                          std::int64_t,
+                                          c_array_t<std::int64_t>>;
 
 // a sample is either a scalar (broadcast) or a 1D array
 using sample_t = variant::variant<double, c_array_t<double>>;
@@ -200,10 +207,9 @@ inline auto get_vargs(const vector_axis_variant& axes, const py::args& args) {
     return vargs;
 }
 
-inline auto get_weight(py::kwargs& kwargs) {
+inline auto get_weight_impl(py::handle w, std::false_type) {
     // default constructed as monostate to indicate absence of weight
-    variant::variant<variant::monostate, double, c_array_t<double>> weight;
-    auto w = optional_arg(kwargs, "weight");
+    weight_t weight;
     if(!w.is_none()) {
         if(is_value<double>(w))
             weight = py::cast<double>(w);
@@ -211,6 +217,59 @@ inline auto get_weight(py::kwargs& kwargs) {
             weight = py::cast<c_array_t<double>>(w);
     }
     return weight;
+}
+
+template <class T>
+struct is_integer_count : std::is_integral<T> {};
+
+template <class T, bool ThreadSafe>
+struct is_integer_count<bh::accumulators::count<T, ThreadSafe>> : std::is_integral<T> {
+};
+
+// Integers must fit in int64; anything else uses the double path
+inline integer_weight_t get_weight_impl(py::handle w, std::true_type) {
+    if(w.is_none())
+        return {};
+
+    if(py::isinstance<py::int_>(w)) {
+        const std::int64_t value = PyLong_AsLongLong(w.ptr());
+        if(value == -1 && PyErr_Occurred() != nullptr)
+            throw py::error_already_set();
+        return value;
+    }
+
+    const bool scalar = is_value<double>(w);
+    // Do not use __array__ here: it can export an unrelated array
+    if(scalar && !py::isinstance<py::array>(w))
+        return py::cast<double>(w);
+
+    const auto array = py::array::ensure(w);
+    if(!array)
+        return py::cast<c_array_t<double>>(w);
+
+    const char kind = array.dtype().kind();
+    if(kind == 'b' || kind == 'i' || kind == 'u') {
+        auto exact = py::cast<c_array_t<std::int64_t>>(array);
+        // Values above the int64 maximum wrap to negative
+        if(kind == 'u'
+           && std::any_of(exact.data(),
+                          exact.data() + exact.size(),
+                          [](std::int64_t v) { return v < 0; }))
+            throw std::overflow_error("integer weight does not fit in int64");
+        if(scalar)
+            return *exact.data();
+        return exact;
+    }
+
+    if(scalar)
+        return py::cast<double>(array);
+    return py::cast<c_array_t<double>>(array);
+}
+
+template <class Storage>
+auto get_weight(py::kwargs& kwargs) {
+    auto w = optional_arg(kwargs, "weight");
+    return get_weight_impl(w, is_integer_count<typename Storage::value_type>{});
 }
 
 inline auto get_sample(const py::handle& s) {
@@ -229,11 +288,11 @@ inline auto get_sample(const py::handle& s) {
 }
 
 // for accumulators that accept a weight
-template <class Histogram, class VArgs>
+template <class Histogram, class VArgs, class Weight>
 void fill_impl(bh::detail::accumulator_traits_holder<true>,
                Histogram& h,
                const VArgs& vargs,
-               const weight_t& weight,
+               const Weight& weight,
                py::kwargs& kwargs) {
     none_only_arg(kwargs, "sample");
     finalize_args(kwargs);
@@ -247,11 +306,11 @@ void fill_impl(bh::detail::accumulator_traits_holder<true>,
 }
 
 // for accumulators that accept a weight and a double
-template <class Histogram, class VArgs>
+template <class Histogram, class VArgs, class Weight>
 void fill_impl(bh::detail::accumulator_traits_holder<true, double>,
                Histogram& h,
                const VArgs& vargs,
-               const weight_t& weight,
+               const Weight& weight,
                py::kwargs& kwargs) {
     auto s = required_arg(kwargs, "sample");
     finalize_args(kwargs);
@@ -274,11 +333,11 @@ void fill_impl(bh::detail::accumulator_traits_holder<true, double>,
 }
 
 // for multi_cell
-template <class Histogram, class VArgs>
+template <class Histogram, class VArgs, class Weight>
 void fill_impl(bh::detail::accumulator_traits_holder<false, boost::span<double>>,
                Histogram& h,
                const VArgs& vargs,
-               const weight_t& weight,
+               const Weight& weight,
                py::kwargs& kwargs) {
     boost::ignore_unused(weight);
     auto s = required_arg(kwargs, "sample");
@@ -321,7 +380,7 @@ Histogram& fill(Histogram& self, const py::args& args, py::kwargs kwargs) {
     detail::fill_impl(traits{},
                       self,
                       detail::get_vargs(bh::unsafe_access::axes(self), args),
-                      detail::get_weight(kwargs),
+                      detail::get_weight<typename Histogram::storage_type>(kwargs),
                       kwargs);
     return self;
 }
