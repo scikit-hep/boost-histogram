@@ -131,9 +131,11 @@ def histogramdd(
             orig: np.typing.NDArray[Any] = np.array(b, dtype=np.double)
             barr = orig.copy()
             # Include the last edge in the last bin, as NumPy does
+            # Without an overflow bin the variable axis includes its final edge.
+            overflow = not np.isposinf(barr[-1])
             with np.errstate(over="ignore"):
                 barr[-1] = np.nextafter(barr[-1], np.inf)
-            axs.append(_axis.Variable(barr))
+            axs.append(_axis.Variable(barr, overflow=overflow))
             user_edges.append(orig)
 
     hist = cls(*axs, storage=storage).fill(*a, weight=weights, threads=threads)
