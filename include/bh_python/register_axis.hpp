@@ -134,6 +134,42 @@ auto category_value_element(Value value, std::false_type /* object result */) {
     };
 }
 
+/// Convert each element with __index__. NumPy infers float64 or object for some
+/// sequences that hold only integers, like mixed signed and unsigned scalars.
+inline py::array category_index_elements(const py::object& arg, int size) {
+    const auto type_error = [&arg] {
+        return py::type_error(
+            py::str("category indices must be integers, not {}").format(arg));
+    };
+    py::array objects;
+    try {
+        objects = py::module_::import("numpy").attr("asarray")(
+            arg, py::arg("dtype") = py::dtype("O"));
+    } catch(py::error_already_set&) {
+        throw type_error(); // ragged input
+    }
+    const auto flat = py::array::ensure(objects.attr("ravel")());
+    const std::vector<py::ssize_t> shape(objects.shape(),
+                                         objects.shape() + objects.ndim());
+    py::array_t<std::int64_t> out(shape);
+    auto* op = out.mutable_data();
+    for(py::ssize_t i = 0, n = flat.size(); i < n; ++i) {
+        const auto item = py::reinterpret_borrow<py::object>(
+            *static_cast<PyObject* const*>(flat.data(i)));
+        const auto index
+            = py::reinterpret_steal<py::object>(PyNumber_Index(item.ptr()));
+        if(!index) {
+            PyErr_Clear();
+            throw type_error();
+        }
+        int overflow = 0;
+        const auto v = PyLong_AsLongLongAndOverflow(index.ptr(), &overflow);
+        // Map values outside int64 to an index that is out of range.
+        op[i] = overflow > 0 ? size : overflow < 0 ? -1 : v;
+    }
+    return std::move(out);
+}
+
 inline py::object category_value_result(const py::object& result,
                                         std::true_type /* object result */) {
     const auto dtype = py::module_::import("numpy.dtypes").attr("StringDType")();
@@ -167,7 +203,13 @@ auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int
                 throw py::index_error("category index out of range");
             return py::cast(value(self, static_cast<int>(i)));
         }
-        const auto kind = array ? array.dtype().kind() : '\0';
+        auto kind = array ? array.dtype().kind() : '\0';
+        // An explicit float array is never valid; an inferred one can be.
+        if(array && array.size() != 0
+           && (kind == 'O' || (kind == 'f' && !py::isinstance<py::array>(arg)))) {
+            array = detail::category_index_elements(arg, self.size());
+            kind  = 'i';
+        }
         if(!array || (array.size() != 0 && kind != 'i' && kind != 'u'))
             throw py::type_error(
                 py::str("category indices must be integers, not {}").format(arg));

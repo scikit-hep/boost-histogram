@@ -59,7 +59,7 @@ def _isstr(value: Any) -> bool:
     if isinstance(value, (str, bytes)):
         return True
     if isinstance(value, np.ndarray):
-        if value.dtype.kind in {"S", "U"}:
+        if value.dtype.kind in {"S", "U", "T"}:
             return True
         if value.dtype.kind == "O":
             return value.size > 0 and all(_isstr(v) for v in value.flat)

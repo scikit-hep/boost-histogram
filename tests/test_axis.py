@@ -889,6 +889,33 @@ class TestCategory(Axis):
         with pytest.raises(IndexError):
             integers.value(2**64)
 
+    @pytest.mark.parametrize("ref", [[1, 2, 3], ("A", "B", "C")])
+    def test_value_index_round_trip(self, ref, growth):
+        Cat = bh.axis.StrCategory if isinstance(ref[0], str) else bh.axis.IntCategory
+        a = Cat(ref, growth=growth)
+        indices = [[2, 0], [1, 1]]
+        assert a.index(a.value(indices)).tolist() == indices
+
+    def test_index_string_dtype_numerical(self):
+        strings = np.array(["A"], dtype=np.dtypes.StringDType())
+        with pytest.raises(TypeError):
+            bh.axis.Regular(2, 0, 1).index(strings)
+
+    @pytest.mark.parametrize("ref", [[1, 2, 3], ("A", "B", "C")])
+    def test_value_mixed_integers(self, ref, growth):
+        Cat = bh.axis.StrCategory if isinstance(ref[0], str) else bh.axis.IntCategory
+        a = Cat(ref, growth=growth)
+        # NumPy promotes mixed signed and unsigned integers to float64
+        assert a.value([0, np.uint64(1)]).tolist() == list(ref[:2])
+        assert a.value([[0, np.uint64(1)]]).tolist() == [list(ref[:2])]
+        assert a.value(np.array([0, 1], dtype=object)).tolist() == list(ref[:2])
+        for past_end in ([0, np.uint64(3)], [0, 2**64], [-(2**64), 0], [-1, 0]):
+            with pytest.raises(IndexError):
+                a.value(past_end)
+        for bad in ([0, np.uint64(1), 1.0], [0, 2**64, 1.5], [0, "1"], [[0], [1, 2]]):
+            with pytest.raises(TypeError):
+                a.value(bad)
+
     @pytest.mark.parametrize("ref", [[1, 2, 3], "ABC"])
     def test_edges_centers_widths(self, ref, growth):
         Cat = bh.axis.StrCategory if isinstance(ref[0], str) else bh.axis.IntCategory
