@@ -743,31 +743,59 @@ class Histogram(typing.Generic[S]):
             return self._densify(flow)
         return self.view(flow)
 
+    def _dense_to_coo(
+        self, flow: bool
+    ) -> tuple[tuple[np.typing.NDArray[np.intp], ...], np.typing.NDArray[Any]]:
+        view: Any = self._hist.view(flow)
+        if not self.ndim:
+            # np.nonzero needs at least one dimension.
+            view = view[..., np.newaxis]
+        if view.dtype.names:
+            filled = np.logical_or.reduce(
+                [view[name] != 0 for name in view.dtype.names]
+            )
+        else:
+            filled = view != 0
+        if isinstance(self._hist, _core.hist.any_multi_cell):
+            filled = filled.any(axis=0)
+        indices = np.nonzero(filled)
+        values = view[(..., *indices)]
+        return indices if self.ndim else (), _to_view(values)
+
     def to_coo(
         self, flow: bool = False, *, sort: bool = False
     ) -> tuple[tuple[np.typing.NDArray[np.intp], ...], np.typing.NDArray[Any]]:
         """
-        Return the filled cells of a sparse histogram in coordinate (COO) form.
+        Return the filled cells in coordinate (COO) form.
 
-        This is the sparse-storage replacement for :meth:`view`. It returns a
-        tuple ``(indices, values)`` where ``indices`` is a tuple of per-axis
-        index arrays (one per dimension, in the style of :func:`numpy.nonzero`,
-        so it can be used directly as a fancy index) and ``values`` is the array
-        of corresponding cell values (a record view such as
-        :class:`~boost_histogram.view.WeightedSumView` for an accumulator
-        storage). Only filled cells are returned.
+        This works for all storages, and is the replacement for :meth:`view` on
+        a sparse storage. It returns a tuple ``(indices, values)`` where
+        ``indices`` is a tuple of per-axis index arrays (one per dimension, in
+        the style of :func:`numpy.nonzero`, so it can be used directly as a
+        fancy index) and ``values`` is the array of corresponding cell values (a
+        record view such as :class:`~boost_histogram.view.WeightedSumView` for
+        an accumulator storage). The arrays are copies.
+
+        For dense storage, a cell is filled if it is not zero; an accumulator
+        cell is filled if any of its fields is not zero. Sparse storage returns
+        all the cells it stores, which can include explicit zeros (such as
+        after ``h - h``).
+
+        For :class:`~boost_histogram.storage.MultiCell`, a cell is filled if any
+        of its entries is not zero, and ``values`` has the entry index as its
+        first dimension, like :meth:`view`.
 
         :param flow: If True, include flow bins, with indices running over the
             with-flow grid (underflow at 0); if False (default), flow cells are
             dropped and indices run ``0..size-1`` per axis.
         :param sort: If True, sort the cells in the order of
             :func:`numpy.nonzero` (the first axis changes slowest). If False
-            (default), the order is that of the hash map: it is not stable
-            and can be different for two equal histograms.
+            (default), the order for sparse storage is that of the hash map:
+            it is not stable and can be different for two equal histograms.
+            Dense storage is always sorted.
         """
         if not isinstance(self._hist, _sparse_histogram_types):
-            msg = "to_coo() is only available for sparse storage; use view() instead"
-            raise TypeError(msg)
+            return self._dense_to_coo(flow)
         indices, values = self._hist._to_coo(flow)  # type: ignore[attr-defined]
         if sort and len(indices):
             # One C-order key per cell; much faster than a lexsort.
