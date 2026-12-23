@@ -190,6 +190,10 @@ The cells come in the order of the hash map, which is not stable. Pass
 ``sort=True`` to get the order of :func:`numpy.nonzero`, where the first axis
 changes slowest.
 
+:meth:`~boost_histogram.Histogram.to_coo` also works on dense storage, so the
+same code can read both kinds. There it returns the cells that are not zero (for
+an accumulator storage, the cells where any field is not zero), always sorted.
+
 Converting to a dense histogram
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

@@ -121,10 +121,85 @@ def test_copy_accessors_match_dense():
         assert_array_equal(sparse.variances(flow=flow), dense.variances(flow=flow))
 
 
-def test_to_coo_requires_sparse():
-    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.Double())
-    with pytest.raises(TypeError, match="sparse"):
-        h.to_coo()
+def test_to_coo_dense_simple():
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), bh.axis.Integer(0, 3))
+    h.fill([3.5, 1.5, 1.5, -1], [2, 0, 0, 1])
+
+    (x, y), values = h.to_coo()
+    assert_array_equal(x, [1, 3])
+    assert_array_equal(y, [0, 2])
+    assert_array_equal(values, [2.0, 1.0])
+
+    # The values are a copy.
+    values[:] = 7
+    assert h[1, 0] == 2.0
+
+    (x, y), values = h.to_coo(flow=True)
+    assert_array_equal(x, [0, 2, 4])
+    assert_array_equal(y, [2, 1, 3])
+    assert_array_equal(values, [1.0, 2.0, 1.0])
+
+
+@pytest.mark.parametrize(
+    "storage", [bh.storage.Int64, bh.storage.AtomicInt64, bh.storage.Unlimited]
+)
+def test_to_coo_dense_other_storages(storage):
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=storage())
+    h.fill([3.5, 1.5, 1.5])
+    (x,), values = h.to_coo()
+    assert_array_equal(x, [1, 3])
+    assert_array_equal(values, [2, 1])
+    assert values.dtype == h.view().dtype
+
+
+def test_to_coo_dense_filled_is_any_field():
+    h = bh.Histogram(bh.axis.Regular(4, 0, 4), storage=bh.storage.Weight())
+    # Weights that cancel leave a variance, so the cell is not empty.
+    h.fill([1.5, 1.5, 3.5], weight=[1, -1, np.nan])
+    (x,), values = h.to_coo()
+    assert_array_equal(x, [1, 3])
+    assert_array_equal(values.value, [0, np.nan])
+    assert_array_equal(values.variance, [2, np.nan])
+
+
+@pytest.mark.parametrize("flow", [False, True])
+def test_to_coo_multi_cell(flow):
+    h = bh.Histogram(
+        bh.axis.Regular(3, 0, 3),
+        bh.axis.Regular(4, 0, 4),
+        storage=bh.storage.MultiCell(2),
+    )
+    h.fill([0.5, 1.5, -1], [0.5, 3.5, 1], weight=np.array([[1, 2], [0, 3], [4, 5]]))
+    indices, values = h.to_coo(flow=flow)
+    assert len(indices) == 2
+    # The entry index comes first, as in view().
+    assert values.shape == (2, 3 if flow else 2)
+    assert_array_equal(values, h.view(flow=flow)[(slice(None), *indices)])
+    assert values.sum() == h.view(flow=flow).sum()
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_to_coo_dense_rank_zero(filled):
+    data = [1.5, 2.5] if filled else []
+
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5))
+    h.fill(data)
+    indices, values = h.project().to_coo()
+    assert indices == ()
+    assert_array_equal(values, [2.0] if filled else [])
+
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.Mean())
+    h.fill(data, sample=data)
+    indices, values = h.project().to_coo()
+    assert indices == ()
+    assert isinstance(values, bh.view.MeanView)
+    assert_array_equal(values.value, [2.0] if filled else [])
+
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=bh.storage.MultiCell(3))
+    h.fill(data, weight=np.ones((len(data), 3)))
+    indices, values = h.project().to_coo()
+    assert indices == ()
+    assert_array_equal(values, np.full((3, int(filled)), 2.0))
 
 
 def test_repr_and_str_do_not_densify():
@@ -613,6 +688,20 @@ def test_all_sparse_to_coo(sparse_storage, dense_storage, w, s):
     assert values.dtype == dense_view.dtype
     assert len(values) < dense_view.size
     assert_array_equal(values, dense_view[indices])
+
+
+@all_sparse
+@pytest.mark.parametrize("flow", [False, True])
+@pytest.mark.parametrize("sort", [False, True])
+def test_dense_to_coo_matches_sparse(sparse_storage, dense_storage, w, s, flow, sort):
+    sparse, dense = _storage_pair(sparse_storage, dense_storage, w, s)
+    sparse_indices, sparse_values = sparse.to_coo(flow=flow, sort=True)
+    indices, values = dense.to_coo(flow=flow, sort=sort)
+    assert type(values) is type(sparse_values)
+    for got, want in zip(indices, sparse_indices, strict=True):
+        assert got.dtype == want.dtype
+        assert_array_equal(got, want)
+    assert_array_equal(values, sparse_values)
 
 
 @all_sparse
