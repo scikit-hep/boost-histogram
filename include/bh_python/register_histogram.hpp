@@ -333,43 +333,12 @@ auto register_collector_histogram(py::module& m, const char* name, const char* d
     // cannot be exposed as a contiguous numpy buffer. The view() method below returns
     // a numpy object-dtype array of per-bin arrays (copies) instead.
     py::class_<histogram_t> hist(m, name, desc);
+    def_buffer_ops(hist);
 
     hist.def(py::init<const vector_axis_variant&, S>(), "axes"_a, "storage"_a = S())
 
         .def("rank", &histogram_t::rank)
         .def("size", &histogram_t::size)
-        .def("reset", &histogram_t::reset)
-
-        .def("__copy__", [](const histogram_t& self) { return histogram_t(self); })
-        .def("__deepcopy__",
-             [](const histogram_t& self, const py::object& memo) {
-                 auto* a               = new histogram_t(self);
-                 const py::module copy = py::module::import("copy");
-                 for(unsigned i = 0; i < a->rank(); i++) {
-                     bh::unsafe_access::axis(*a, i).metadata()
-                         = copy.attr("deepcopy")(a->axis(i).metadata(), memo);
-                 }
-                 return a;
-             })
-
-        .def(py::self += py::self)
-
-        .def("__eq__",
-             [](const histogram_t& self, const py::object& other) {
-                 try {
-                     return self == py::cast<histogram_t>(other);
-                 } catch(const py::cast_error&) {
-                     return false;
-                 }
-             })
-        .def("__ne__",
-             [](const histogram_t& self, const py::object& other) {
-                 try {
-                     return self != py::cast<histogram_t>(other);
-                 } catch(const py::cast_error&) {
-                     return true;
-                 }
-             })
 
         .def_property_readonly_static(
             "_storage_type",
@@ -396,7 +365,9 @@ auto register_collector_histogram(py::module& m, const char* name, const char* d
                     const axis_variant& var = self.axis(ii);
                     return bh::axis::visit(
                         [](auto&& item) -> py::object {
-                            return py::cast(item, py::return_value_policy::reference);
+                            using item_t = std::decay_t<decltype(item)>;
+                            return growth_safe_axis_cast(item,
+                                                         axis_is_growing<item_t>{});
                         },
                         var);
                 }
@@ -405,6 +376,16 @@ auto register_collector_histogram(py::module& m, const char* name, const char* d
             },
             "i"_a = 0,
             py::keep_alive<0, 1>())
+
+        // Setting metadata through axis() would only reach the copy handed out
+        // for a growth axis, so set it on the stored axis instead.
+        .def("_set_axis_metadata",
+             [](histogram_t& self, unsigned i, metadata_t data) {
+                 if(i >= self.rank())
+                     throw std::out_of_range(
+                         "The axis value must be less than the rank");
+                 bh::unsafe_access::axis(self, i).metadata() = std::move(data);
+             })
 
         .def("at",
              [](const histogram_t& self, const py::args& args) -> value_type {

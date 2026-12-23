@@ -46,7 +46,7 @@ struct weighted_collector {
 
     // Keep these two non-template overloads exactly in the shape of
     // weighted_mean's, so that bh::detail::accumulator_traits deduces
-    // accumulator_traits_holder<true, const double&> (weighted fill, one
+    // accumulator_traits_holder<true, double> (weighted fill, one
     // required sample).
     void operator()(const value_type& x) { operator()(boost::histogram::weight(1), x); }
 
