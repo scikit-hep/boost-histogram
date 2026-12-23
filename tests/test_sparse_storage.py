@@ -347,13 +347,90 @@ def _mixed_axes_hist():
     return h
 
 
-def test_mixed_int_slice_indexing_raises():
-    """Mixed integer + slice indexing needs a dense view; the error names a way out."""
-    h = _mixed_axes_hist()
-    for index in ((2, slice(None)), (slice(None), bh.loc(10)), {0: 2}):
-        with pytest.raises(TypeError, match=r"i:i\+1:sum"):
-            _ = h[index]
-    assert_array_equal(h[1:2:sum, :].values(), [2, 0, 0])
+@pytest.mark.parametrize(
+    "storages",
+    [
+        (bh.storage.DoubleSparse, bh.storage.Double),
+        (bh.storage.Int64Sparse, bh.storage.Int64),
+        (bh.storage.WeightSparse, bh.storage.Weight),
+        (bh.storage.MeanSparse, bh.storage.Mean),
+        (bh.storage.WeightedMeanSparse, bh.storage.WeightedMean),
+    ],
+    ids=lambda s: s[0].__name__,
+)
+@pytest.mark.parametrize(
+    "index",
+    [
+        (2, slice(None), slice(None)),
+        (slice(None), bh.loc(20), slice(None)),
+        (slice(None), slice(None), -1),
+        (3, slice(None), 1),
+        {0: 2},
+        (bh.underflow, ...),
+        (bh.overflow, ...),
+        (slice(None), bh.overflow, slice(None)),
+        (2, slice(None), slice(1, 3)),
+        (slice(1, 5, bh.rebin(2)), 0, slice(1, 3)),
+        (slice(None, None, sum), 1, slice(None)),
+        (slice(0, 4, sum), 1, slice(None, None, sum)),
+    ],
+    ids=str,
+)
+def test_pick_with_slice_matches_dense(storages, index):
+    rng = np.random.default_rng(42)
+    n = 60
+    args = (
+        rng.uniform(-1, 6, n),
+        rng.choice([10, 20, 30, 40], n),
+        rng.integers(0, 4, n),
+    )
+    kwargs = {}
+    if "Mean" in storages[0].__name__:
+        kwargs["sample"] = rng.normal(size=n)
+
+    def make(storage):
+        h = bh.Histogram(
+            bh.axis.Regular(5, 0, 5, metadata="x"),
+            bh.axis.IntCategory([10, 20, 30]),
+            bh.axis.Integer(0, 4, underflow=False, overflow=False, metadata="z"),
+            storage=storage(),
+        )
+        return h.fill(*args, **kwargs)
+
+    sparse, dense = (make(s)[index] for s in storages)
+    if not isinstance(dense, bh.Histogram):
+        # The cells are summed in a different order; repr hides the rounding.
+        assert repr(sparse) == repr(dense)
+        return
+    assert sparse.storage_type is storages[0]
+    assert sparse.axes == dense.axes
+    got, expected = sparse._densify(flow=True), dense.view(flow=True)
+    if expected.dtype.names:
+        for name in expected.dtype.names:
+            np.testing.assert_allclose(got[name], expected[name], atol=1e-12)
+    else:
+        assert_array_equal(got, expected)
+
+
+def test_pick_missing_flow_bin_raises():
+    h = bh.Histogram(
+        bh.axis.Regular(5, 0, 5, underflow=False, overflow=False),
+        bh.axis.Regular(5, 0, 5),
+        storage=bh.storage.DoubleSparse(),
+    )
+    for flow_bin in (bh.underflow, bh.overflow):
+        with pytest.raises(IndexError, match="flow bin"):
+            _ = h[flow_bin, :]
+
+
+def test_pick_with_slice_keeps_map_sparse():
+    sparse, dense = _wide_pair()
+    picked = sparse[:, bh.loc(int(sparse.to_coo()[0][1][0])), :]
+    assert 0 < stored_cells(picked) < stored_cells(sparse)
+
+    # The picked cells come from a copy, so the original does not change.
+    picked *= 2
+    assert_array_equal(sparse.values(flow=True), dense.values(flow=True))
 
 
 def test_list_pick_indexing_raises():

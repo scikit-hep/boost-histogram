@@ -1789,11 +1789,6 @@ class Histogram(typing.Generic[S]):
                         "Must be a slice, an integer, or follow the locator protocol."
                     )
 
-        if pick_each:
-            self._refuse_sparse(
-                "an integer or loc index together with a slice",
-                "use a one-bin sum slice (i:i+1:sum) on that axis",
-            )
         if pick_set:
             self._refuse_sparse(
                 "a list index", "use slices, or read the filled cells with to_coo()"
@@ -1829,7 +1824,17 @@ class Histogram(typing.Generic[S]):
                 # The constructor in reduced.__class__(axes) does not take care of the number of cells.
                 # If reduced is a multi cell histogram, we have to set the number of cells per bin manually for new_reduced
                 new_reduced.reset_nelem(reduced.nelem())
-            new_reduced.view(flow=True)[...] = reduced.view(flow=True)[tuple_slice]
+            if isinstance(reduced, _sparse_histogram_types):
+                indices, values = reduced._to_coo(flow=True)  # type: ignore[attr-defined]
+                selected = np.all(
+                    [indices[i] == pick for i, pick in pick_each.items()], axis=0
+                )
+                kept = [i for i in range(reduced.rank()) if i not in pick_each]
+                new_reduced._from_coo(  # type: ignore[union-attr]
+                    indices[np.ix_(kept, selected)], values[selected], flow=True
+                )
+            else:
+                new_reduced.view(flow=True)[...] = reduced.view(flow=True)[tuple_slice]
             reduced = new_reduced
             integrations = {i - sum(j <= i for j in pick_each) for i in integrations}
             pick_set = {
