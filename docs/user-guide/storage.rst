@@ -107,9 +107,11 @@ without materializing the full grid keep the result sparse; operations that need
 a dense buffer raise a clear ``TypeError`` (pointing you at
 :meth:`~boost_histogram.Histogram.to_coo`) rather than silently densifying.
 
-Stays sparse (or returns a scalar) -- delegates to the C++ storage:
+Stays sparse (or returns a scalar):
 
 * Reading a single bin: ``h[bh.loc(...)]``, ``h[5]``.
+* Picking a bin on some axes and slicing the others: ``h[2, :]``,
+  ``h[bh.loc("a"), 10:60]``.
 * Integer slicing (``h[10:60]``), rebinning (``h[:: bh.rebin(2)]``), integration
   (``h[10:60:sum]``), and projection (``h.project(0)``).
 * ``.sum()``, ``.empty()``, and ``==`` comparison -- these iterate only the
@@ -155,17 +157,9 @@ Unsupported -- raises ``TypeError``:
   infinite.
 * Cell-wise ``*`` / ``/`` between two histograms -- division would fill every
   cell (``0 / 0`` is NaN), so both are refused.
-* Fancy indexing that gathers through a dense view: mixed integer + slice
-  (``h[2, :]``), categorical list picks (``h[:, [0, 2]]``), and NumPy array
-  indexing (``h[np.array([...])]``).
+* Fancy indexing that gathers through a dense view: categorical list picks
+  (``h[:, [0, 2]]``) and NumPy array indexing (``h[np.array([...])]``).
 * Rebinning with groups (``bh.rebin(groups=[...])``); an integer factor works.
-
-.. note::
-
-   Mixed integer + slice indexing (``h[2, :]``) is a common pattern and a likely
-   follow-up to support natively on sparse storage. For now, use a one-bin sum
-   slice: ``h[2:3:sum, :]`` gives the same histogram as ``h[2, :]`` and stays
-   sparse. For a category, use ``h[bh.loc("a") : bh.loc("a") + 1 : sum, :]``.
 
 Reading the filled cells
 ^^^^^^^^^^^^^^^^^^^^^^^^
