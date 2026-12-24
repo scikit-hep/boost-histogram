@@ -626,6 +626,7 @@ void histogram_iadd(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
 template <class H>
 void collector_iadd(H& lhs, const H& rhs) {
     if(&lhs == &rhs) {
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): rhs aliases lhs
         const H copy(rhs);
         lhs += copy;
     } else {
