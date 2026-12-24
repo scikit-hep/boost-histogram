@@ -33,6 +33,7 @@
 #include <thread>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 /// A growth axis is replaced or reallocated by a growing fill or merge, so a
@@ -319,6 +320,143 @@ auto register_histogram(py::module& m, const char* name, const char* desc) {
     register_sparse_coo<histogram_t>(hist, is_sparse_storage<S>{});
 
     return hist;
+}
+
+template <class S>
+auto register_collector_histogram(py::module& m, const char* name, const char* desc) {
+    using histogram_t = bh::histogram<vector_axis_variant, S>;
+    // The per-bin cell (a (weighted_)collector) is itself the Python-facing
+    // accumulator (Values / WeightedValues); at()/sum() hand it back directly.
+    using value_type = typename S::value_type;
+
+    // No buffer protocol: a collector holds a variable-length list per bin, so it
+    // cannot be exposed as a contiguous numpy buffer. The view() method below returns
+    // a numpy object-dtype array of per-bin arrays (copies) instead.
+    py::class_<histogram_t> hist(m, name, desc);
+    def_buffer_ops(hist);
+
+    hist.def(py::init<const vector_axis_variant&, S>(), "axes"_a, "storage"_a = S())
+
+        .def("rank", &histogram_t::rank)
+        .def("size", &histogram_t::size)
+
+        .def_property_readonly_static(
+            "_storage_type",
+            [](const py::object&) {
+                return py::type::of<typename histogram_t::storage_type>();
+            })
+
+        .def(
+            "view",
+            [](const py::object& self, bool flow) {
+                const auto& h = py::cast<const histogram_t&>(self);
+                return make_object_view(h, flow);
+            },
+            "flow"_a = false)
+
+        .def(
+            "axis",
+            [](const histogram_t& self, int i) -> py::object {
+                unsigned const ii
+                    = i < 0 ? self.rank() - static_cast<unsigned>(std::abs(i))
+                            : static_cast<unsigned>(i);
+
+                if(ii < self.rank()) {
+                    const axis_variant& var = self.axis(ii);
+                    return bh::axis::visit(
+                        [](auto&& item) -> py::object {
+                            using item_t = std::decay_t<decltype(item)>;
+                            return growth_safe_axis_cast(item,
+                                                         axis_is_growing<item_t>{});
+                        },
+                        var);
+                }
+
+                throw std::out_of_range("The axis value must be less than the rank");
+            },
+            "i"_a = 0,
+            py::keep_alive<0, 1>())
+
+        // Setting metadata through axis() would only reach the copy handed out
+        // for a growth axis, so set it on the stored axis instead.
+        .def("_set_axis_metadata",
+             [](histogram_t& self, unsigned i, metadata_t data) {
+                 if(i >= self.rank())
+                     throw std::out_of_range(
+                         "The axis value must be less than the rank");
+                 bh::unsafe_access::axis(self, i).metadata() = std::move(data);
+             })
+
+        .def("at",
+             [](const histogram_t& self, const py::args& args) -> value_type {
+                 auto int_args = py::cast<std::vector<int>>(args);
+                 return self.at(int_args);
+             })
+
+        .def("_at_set",
+             [](histogram_t& self, const value_type& input, const py::args& args) {
+                 auto int_args     = py::cast<std::vector<int>>(args);
+                 self.at(int_args) = input;
+             })
+
+        .def(
+            "sum",
+            [](const histogram_t& self, bool flow) -> value_type {
+                const py::gil_scoped_release release;
+                return bh::algorithm::sum(
+                    self, flow ? bh::coverage::all : bh::coverage::inner);
+            },
+            "flow"_a = false)
+
+        .def(
+            "empty",
+            [](const histogram_t& self, bool flow) {
+                const py::gil_scoped_release release;
+                return bh::algorithm::empty(
+                    self, flow ? bh::coverage::all : bh::coverage::inner);
+            },
+            "flow"_a = false)
+
+        .def("reduce",
+             [](const histogram_t& self, const py::args& args) {
+                 auto commands
+                     = py::cast<std::vector<bh::algorithm::reduce_command>>(args);
+                 const py::gil_scoped_release release;
+                 return bh::algorithm::reduce(self, commands);
+             })
+
+        .def("project",
+             [](const histogram_t& self, const py::args& values) {
+                 auto cpp_values = py::cast<std::vector<unsigned>>(values);
+                 const py::gil_scoped_release release;
+                 return bh::algorithm::project(self, cpp_values);
+             })
+
+        .def("fill", &fill<histogram_t>)
+
+        .def(make_pickle<histogram_t>())
+
+        ;
+
+    return hist;
+}
+
+template <>
+auto inline register_histogram<storage::collector>(py::module& m,
+                                                   const char* name,
+                                                   const char* desc) {
+    return register_collector_histogram<storage::collector>(m, name, desc);
+}
+
+template <>
+auto inline register_histogram<storage::weighted_collector>(py::module& m,
+                                                            const char* name,
+                                                            const char* desc) {
+    static_assert(
+        bh::detail::accumulator_traits<
+            accumulators::weighted_collector<double>>::weight_support,
+        "weighted_collector must deduce as a weighted accumulator (see fill.hpp)");
+    return register_collector_histogram<storage::weighted_collector>(m, name, desc);
 }
 
 template <>

@@ -54,8 +54,10 @@ if TYPE_CHECKING:
         CppHistogram,
         Mean,
         RebinProtocol,
+        Values,
         WeightedMean,
         WeightedSum,
+        WeightedValues,
     )
 
     class _UHIConvertible(Protocol):
@@ -95,6 +97,8 @@ _histograms: set[type[CppHistogram]] = {
     _core.hist.any_weight_sparse,
     _core.hist.any_mean_sparse,
     _core.hist.any_weighted_mean_sparse,
+    _core.hist.any_collector,
+    _core.hist.any_weighted_collector,
 }
 
 # C++ binds _to_coo for the sparse histograms only.
@@ -125,6 +129,10 @@ _int_storages = {
 # Tuple form of ``_histograms`` for fast isinstance checks. The set above is
 # fixed at import time (only ``@register`` reads it), so this never goes stale.
 _histogram_types: tuple[type[CppHistogram], ...] = tuple(_histograms)
+
+# C++ histogram classes with ragged per-bin collections; their object-dtype
+# views return copies, so operations that write back through a view raise.
+_collector_hists = (_core.hist.any_collector, _core.hist.any_weighted_collector)
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +168,11 @@ IntHists = TypeVar(
 FloatHists = TypeVar(
     "FloatHists", bound="Histogram[bhs.Double] | Histogram[bhs.Unlimited]"
 )
-ListHists = TypeVar("ListHists", bound="Histogram[bhs.MultiCell]")
+MultiCellHists = TypeVar("MultiCellHists", bound="Histogram[bhs.MultiCell]")
+CollectorHists = TypeVar("CollectorHists", bound="Histogram[bhs.Collector]")
+WeightedCollectorHists = TypeVar(
+    "WeightedCollectorHists", bound="Histogram[bhs.WeightedCollector]"
+)
 WeightHists = TypeVar("WeightHists", bound="Histogram[bhs.Weight]")
 MeanHists = TypeVar("MeanHists", bound="Histogram[bhs.Mean]")
 WeightedMeanHists = TypeVar("WeightedMeanHists", bound="Histogram[bhs.WeightedMean]")
@@ -647,6 +659,12 @@ class Histogram(typing.Generic[S]):
 
     @typing.overload
     def view(
+        self: Histogram[bhs.Collector] | Histogram[bhs.WeightedCollector],
+        flow: bool = False,
+    ) -> np.typing.NDArray[Any]: ...
+
+    @typing.overload
+    def view(
         self: Histogram[bhs.Int64] | Histogram[bhs.AtomicInt64],
         flow: bool = False,
     ) -> np.typing.NDArray[np.int64]: ...
@@ -757,7 +775,10 @@ class Histogram(typing.Generic[S]):
         if not self.ndim:
             # np.nonzero needs at least one dimension.
             view = view[..., np.newaxis]
-        if view.dtype.names:
+        if isinstance(self._hist, _collector_hists):
+            # Cells are ragged arrays; a cell is filled if it is not empty.
+            filled = np.frompyfunc(len, 1, 1)(view).astype(bool)
+        elif view.dtype.names:
             filled = np.logical_or.reduce(
                 [view[name] != 0 for name in view.dtype.names]
             )
@@ -791,6 +812,9 @@ class Histogram(typing.Generic[S]):
         For :class:`~boost_histogram.storage.MultiCell`, a cell is filled if any
         of its entries is not zero, and ``values`` has the entry index as its
         first dimension, like :meth:`view`.
+
+        For the collector storages, a cell is filled if it is not empty, and
+        ``values`` is an object array of per-cell arrays, like :meth:`view`.
 
         :param flow: If True, include flow bins, with indices running over the
             with-flow grid (underflow at 0); if False (default), flow cells are
@@ -1000,6 +1024,10 @@ class Histogram(typing.Generic[S]):
             "the empty cells would not stay zero. Densify with .values() or use "
             "a dense storage.",
         )
+        if isinstance(self._hist, _collector_hists):
+            # The collector views return copies, so the result cannot be written back.
+            msg = f"{self.storage_type.__name__} storage does not support the '/' operation with arrays or scalars"
+            raise NotImplementedError(msg)
         result = self.copy(deep=False)
         result._convert_int_storage_to_double()
         view = result.view(flow=True)
@@ -1109,6 +1137,12 @@ class Histogram(typing.Generic[S]):
             self._hist_inplace_op(name, other._hist)
         elif isinstance(other, _histogram_types):
             self._hist_inplace_op(name, other)
+        elif isinstance(self._hist, _collector_hists):
+            # Array/scalar arithmetic goes through the (copy-only) object view, so it
+            # cannot write back into a collector histogram.
+            symbol = _INPLACE_OP_SYMBOLS.get(name, name)
+            msg = f"{self.storage_type.__name__} storage does not support the {symbol!r} operation with arrays or scalars"
+            raise NotImplementedError(msg)
         elif hasattr(other, "shape") and other.shape:
             assert not isinstance(other, float)
 
@@ -1249,6 +1283,15 @@ class Histogram(typing.Generic[S]):
         if self._hist._storage_type in _mean_storages:
             raise RuntimeError("Mean histograms do not support threaded filling")
 
+        if self._hist._storage_type in {
+            _core.storage.collector,
+            _core.storage.weighted_collector,
+        }:
+            # Threaded filling merges per-thread histograms, which would scramble the
+            # order of the collected values, so it is not supported.
+            msg = f"{self.storage_type.__name__} histograms do not support threaded filling"
+            raise RuntimeError(msg)
+
         # If everything is scalar, there is only a single fill; threading would
         # incorrectly repeat it, so fill directly instead.
         if (
@@ -1365,7 +1408,10 @@ class Histogram(typing.Generic[S]):
         # TODO check the terminal width and adjust the presentation
         # only use for 1D, fall back to repr for ND. Sparse storage also falls
         # back to repr, since the C++ rendering would iterate every (dense) bin.
-        if self._hist.rank() != 1 or isinstance(self._hist, _sparse_histogram_types):
+        # Collector cells are ragged lists with no scalar text rendering.
+        if self._hist.rank() != 1 or isinstance(
+            self._hist, (*_sparse_histogram_types, *_collector_hists)
+        ):
             return repr(self)
         s = str(self._hist)
         # get rid of first line and last character
@@ -1456,6 +1502,10 @@ class Histogram(typing.Generic[S]):
         ret += f",{newline}".join(repr(ax) for ax in self.axes)
         ret += f"{sep}{storage_newline}storage={self.storage}"
         ret += ")"
+        # The collector sum is the concatenation of every collected value, which can
+        # be unbounded, so the running-sum summary is omitted for it.
+        if isinstance(self._hist, _collector_hists):
+            return ret
         outer = self.sum(flow=True)
         # Accumulators (Mean, WeightedSum, ...) have no __bool__, so they are
         # always truthy; compare against a fresh instance to detect "empty".
@@ -1731,7 +1781,22 @@ class Histogram(typing.Generic[S]):
     ) -> float: ...
 
     @typing.overload
-    def sum(self: Histogram[bhs.MultiCell], flow: bool = False) -> list[float]: ...
+    def sum(
+        self: Histogram[bhs.MultiCell],
+        flow: bool = False,
+    ) -> list[float]: ...
+
+    @typing.overload
+    def sum(
+        self: Histogram[bhs.Collector],
+        flow: bool = False,
+    ) -> Values: ...
+
+    @typing.overload
+    def sum(
+        self: Histogram[bhs.WeightedCollector],
+        flow: bool = False,
+    ) -> WeightedValues: ...
 
     @typing.overload
     def sum(
@@ -1780,8 +1845,18 @@ class Histogram(typing.Generic[S]):
 
     @typing.overload
     def __getitem__(
-        self: ListHists, index: IndexingExpr
-    ) -> ListHists | list[float]: ...
+        self: MultiCellHists, index: IndexingExpr
+    ) -> MultiCellHists | list[float]: ...
+
+    @typing.overload
+    def __getitem__(
+        self: CollectorHists, index: IndexingExpr
+    ) -> CollectorHists | Values: ...
+
+    @typing.overload
+    def __getitem__(
+        self: WeightedCollectorHists, index: IndexingExpr
+    ) -> WeightedCollectorHists | WeightedValues: ...
 
     @typing.overload
     def __getitem__(
@@ -1853,6 +1928,15 @@ class Histogram(typing.Generic[S]):
             reduced = self._hist
         elif not reduced:
             reduced = copy.copy(self._hist)
+
+        if (pick_each or pick_set) and isinstance(self._hist, _collector_hists):
+            # These paths build a new histogram by writing through view(flow=True),
+            # which returns copies for the ragged collector storages.
+            msg = (
+                f"{self.storage_type.__name__} storage does not support integer "
+                "picking on a subset of axes or list-based selection"
+            )
+            raise NotImplementedError(msg)
 
         if pick_each:
             tuple_slice = tuple(
@@ -2043,6 +2127,13 @@ class Histogram(typing.Generic[S]):
     ) -> CppHistogram:
         """Handle rebinning with groups."""
         self._refuse_sparse("rebin with groups", "use an integer rebin factor")
+        if isinstance(reduced, _collector_hists):
+            # Group rebinning combines bins through the (copy-only) object view.
+            msg = (
+                f"{self.storage_type.__name__} storage does not support "
+                "group-based rebinning"
+            )
+            raise NotImplementedError(msg)
         axes = [reduced.axis(x) for x in range(reduced.rank())]
         reduced_view = reduced.view(flow=True)
         new_axes_indices = [axes[i].edges[0]]
@@ -2140,6 +2231,11 @@ class Histogram(typing.Generic[S]):
         ``h[...] = h2.view()``.
         """
         self._refuse_sparse("item assignment", "fill() is the only way to write cells")
+        if isinstance(self._hist, _collector_hists):
+            # The collector views return copies, so assignments cannot be written back.
+            msg = f"Setting values is not supported for {self.storage_type.__name__} storage"
+            raise NotImplementedError(msg)
+
         indexes = self._compute_commonindex(index)
 
         # Vectorized (NumPy array) indexing scatters values through the buffer.

@@ -22,6 +22,7 @@
 #include <boost/histogram/detail/index_translator.hpp>
 #include <boost/histogram/detail/static_if.hpp>
 #include <boost/histogram/histogram.hpp>
+#include <boost/histogram/indexed.hpp>
 #include <boost/histogram/unsafe_access.hpp>
 
 #include <algorithm>
@@ -620,6 +621,31 @@ void histogram_iadd(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
     lhs += rhs;
 }
 
+/// A collector cell appends with std::vector::insert, which must not be given
+/// a range of the same vector. Add a copy when the operands are one histogram.
+template <class H>
+void collector_iadd(H& lhs, const H& rhs) {
+    if(&lhs == &rhs) {
+        // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): rhs aliases lhs
+        const H copy(rhs);
+        lhs += copy;
+    } else {
+        lhs += rhs;
+    }
+}
+
+template <class A>
+void histogram_iadd(bh::histogram<A, storage::collector>& lhs,
+                    const bh::histogram<A, storage::collector>& rhs) {
+    collector_iadd(lhs, rhs);
+}
+
+template <class A>
+void histogram_iadd(bh::histogram<A, storage::weighted_collector>& lhs,
+                    const bh::histogram<A, storage::weighted_collector>& rhs) {
+    collector_iadd(lhs, rhs);
+}
+
 template <class A, class S>
 void histogram_isub(bh::histogram<A, S>& lhs, const bh::histogram<A, S>& rhs) {
     lhs -= rhs;
@@ -912,3 +938,59 @@ storage_grower<vector_axis_variant>::apply(::storage::weighted_mean_sparse& s,
 } // namespace detail
 } // namespace histogram
 } // namespace boost
+
+/// Build a numpy object-dtype array for ragged (collector) storage. Each element is a
+/// 1D array holding a copy of that bin's collected entries: float64 for the plain
+/// collector, the registered (value, weight) structured dtype for the weighted
+/// collector. The result has the same shape as the histogram axes; ``flow`` controls
+/// inclusion of under/overflow bins. Unlike the buffer-protocol views of the other
+/// storages, this returns copies, so it cannot be used to write back into the
+/// histogram.
+template <class Histogram>
+py::object make_object_view(const Histogram& self, bool flow) {
+    const auto rank = self.rank();
+
+    std::vector<py::ssize_t> shape(rank);
+    std::vector<py::ssize_t> offset(rank); // numpy position shift for underflow bins
+    {
+        unsigned d = 0;
+        self.for_each_axis([&](const auto& ax) {
+            const bool underflow
+                = bh::axis::traits::options(ax) & bh::axis::option::underflow;
+            shape[d]  = flow ? bh::axis::traits::extent(ax) : ax.size();
+            offset[d] = (flow && underflow) ? 1 : 0;
+            ++d;
+        });
+    }
+
+    std::size_t total = 1;
+    for(auto s : shape)
+        total *= static_cast<std::size_t>(s);
+
+    // C-order strides, in elements
+    std::vector<std::size_t> cstride(rank, 1);
+    for(int d = static_cast<int>(rank) - 2; d >= 0; --d) {
+        const auto dd = static_cast<std::size_t>(d);
+        cstride[dd]   = cstride[dd + 1] * static_cast<std::size_t>(shape[dd + 1]);
+    }
+
+    const py::object np = py::module::import("numpy");
+    const py::array arr = np.attr("empty")(total, py::arg("dtype") = "object");
+
+    for(auto&& x : bh::indexed(self, flow ? bh::coverage::all : bh::coverage::inner)) {
+        std::size_t k = 0;
+        for(unsigned d = 0; d < rank; ++d)
+            k += static_cast<std::size_t>(x.index(d) + static_cast<int>(offset[d]))
+                 * cstride[d];
+        const auto& cell = *x;
+        using element_t  = std::decay_t<decltype(*cell.data())>;
+        const py::array_t<element_t> cell_arr(static_cast<py::ssize_t>(cell.size()),
+                                              cell.data());
+        arr.attr("__setitem__")(py::int_(k), cell_arr);
+    }
+
+    const py::tuple shape_tuple(rank);
+    for(unsigned d = 0; d < rank; ++d)
+        shape_tuple[d] = shape[d];
+    return arr.attr("reshape")(shape_tuple);
+}
