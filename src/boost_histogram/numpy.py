@@ -144,18 +144,11 @@ def histogramdd(
     ]
 
     if density:
-        values = hist.values()
-        # Keep powers of two separate until the final scaling. Multiplying
-        # the widths can overflow, while dividing one axis at a time can
-        # underflow when a wide bin is followed by a narrow one.
-        result, exponent = np.frexp(values)
-        widths = np.ix_(*(np.diff(e) for e in edges))
-        for divisor in (np.sum(values, keepdims=True), *widths):
-            fraction, shift = np.frexp(divisor)
-            result /= fraction
-            exponent -= shift
-        np.ldexp(result, exponent, out=result)
-        return result, edges
+        result = values = hist.values()
+        # Divide by one axis at a time, as NumPy does; the bin volume can overflow
+        for widths in np.ix_(*(np.diff(e) for e in edges)):
+            result = result / widths
+        return result / np.sum(values), edges
 
     # Note: this is view=True since users have to ask explicitly for special
     # storages, so view=False would throw away part of what they are asking

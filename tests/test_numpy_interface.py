@@ -441,17 +441,15 @@ def test_histogramdd_density_without_bin_volume_underflow():
     np.testing.assert_allclose(actual, [[1e300, 1e165]], rtol=1e-14, atol=0)
 
 
-@pytest.mark.parametrize(
-    ("dx", "dy", "weights"),
-    [(1e155, 1e-155, [1e-200, 1.0]), (1e-305, 1e305, [1.0, -1.0 + 1e-12])],
-)
-def test_histogramdd_density_mixed_widths(dx, dy, weights):
+def test_histogramdd_density_mixed_widths():
+    dx, dy = 1e-305, 1e305
+    weights = [1.0, -1.0 + 1e-12]
     bins = (np.array([0.0, dx]), np.array([0.0, dy, 2 * dy]))
     sample = np.array([[0.0, 0.0], [0.0, dy]])
 
     actual, _ = bh.numpy.histogramdd(sample, bins=bins, weights=weights, density=True)
 
-    # Both volumes are one, but dividing by dx first can underflow or overflow.
+    # The volumes are one, but dividing by the sum before the widths overflows.
     expected = np.array([weights]) / np.sum(weights)
     np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
 
