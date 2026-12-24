@@ -3,7 +3,7 @@ from __future__ import annotations
 __lazy_modules__ = {"typing", f"{__spec__.parent}._common"}
 
 import functools
-from typing import Any
+from typing import Any, cast
 
 from .. import axis
 from ._common import serialize_metadata
@@ -24,6 +24,11 @@ def __dir__() -> list[str]:
     return __all__
 
 
+def _endpoints(ax: axis.Regular | axis.Integer, /) -> tuple[float, float]:
+    # value() is typed for all axes; a scalar index here gives a number.
+    return cast("float", ax.value(0)), cast("float", ax.value(ax.size))
+
+
 def _transform_writer_info(ax: axis.Regular, /) -> dict[str, Any]:
     """Capture enough to restore a transformed Regular axis, or {} if it can't
     be round-tripped (e.g. a custom function-pointer transform)."""
@@ -40,8 +45,7 @@ def _transform_writer_info(ax: axis.Regular, /) -> dict[str, Any]:
             return {}
         info = {"transform": name}
     info["bins"] = ax.size
-    info["lower"] = float(ax.value(0))
-    info["upper"] = float(ax.value(ax.size))
+    info["lower"], info["upper"] = _endpoints(ax)
     return info
 
 
@@ -70,6 +74,7 @@ def _(ax: axis.Regular | axis.Integer, /) -> dict[str, Any]:
 
     # value() gives the endpoints without the full edges array, which is very
     # large for the axes that sparse storage permits.
+    lower, upper = _endpoints(ax)
     shared = {
         "underflow": ax.traits.underflow,
         "overflow": ax.traits.overflow,
@@ -89,16 +94,16 @@ def _(ax: axis.Regular | axis.Integer, /) -> dict[str, Any]:
     elif isinstance(ax, axis.Integer):
         data = {
             "type": "regular",
-            "lower": int(ax.value(0)),
-            "upper": int(ax.value(ax.size)),
+            "lower": int(lower),
+            "upper": int(upper),
             "bins": ax.size,
             **shared,
         }
     else:
         data = {
             "type": "regular",
-            "lower": float(ax.value(0)),
-            "upper": float(ax.value(ax.size)),
+            "lower": lower,
+            "upper": upper,
             "bins": ax.size,
             **shared,
         }

@@ -19,8 +19,10 @@
 
 #include <pybind11/eval.h>
 #include <pybind11/numpy.h>
+#include <pybind11/type_caster_pyobject_ptr.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -113,36 +115,112 @@ auto vectorize_value(T input) {
     return py::vectorize(input);
 }
 
+namespace detail {
+template <class A, class Value>
+auto category_value_element(Value value, std::true_type /* object result */) {
+    return [value](const A* self, std::int64_t i) -> PyObject* {
+        if(i < 0 || i >= self->size())
+            throw py::index_error("category index out of range");
+        return py::cast(value(*self, static_cast<int>(i))).release().ptr();
+    };
+}
+
+template <class A, class Value>
+auto category_value_element(Value value, std::false_type /* object result */) {
+    return [value](const A* self, std::int64_t i) {
+        if(i < 0 || i >= self->size())
+            throw py::index_error("category index out of range");
+        return value(*self, static_cast<int>(i));
+    };
+}
+
+/// Convert each element with __index__. NumPy infers float64 or object for some
+/// sequences that hold only integers, like mixed signed and unsigned scalars.
+inline py::array_t<std::int64_t> category_index_elements(const py::object& arg,
+                                                         int size) {
+    const auto type_error = [&arg] {
+        return py::type_error(
+            py::str("category indices must be integers, not {}").format(arg));
+    };
+    py::array objects;
+    try {
+        objects = py::module_::import("numpy").attr("asarray")(
+            arg, py::arg("dtype") = py::dtype("O"));
+    } catch(py::error_already_set&) {
+        throw type_error(); // ragged input
+    }
+    const auto flat = py::array::ensure(objects.attr("ravel")());
+    const std::vector<py::ssize_t> shape(objects.shape(),
+                                         objects.shape() + objects.ndim());
+    py::array_t<std::int64_t> out(shape);
+    auto* op = out.mutable_data();
+    for(py::ssize_t i = 0, n = flat.size(); i < n; ++i) {
+        const auto item = py::reinterpret_borrow<py::object>(
+            *static_cast<PyObject* const*>(flat.data(i)));
+        const auto index
+            = py::reinterpret_steal<py::object>(PyNumber_Index(item.ptr()));
+        if(!index) {
+            PyErr_Clear();
+            throw type_error();
+        }
+        int overflow = 0;
+        const auto v = PyLong_AsLongLongAndOverflow(index.ptr(), &overflow);
+        // Map values outside int64 to an index that is out of range.
+        if(overflow != 0)
+            op[i] = overflow > 0 ? size : -1;
+        else
+            op[i] = v;
+    }
+    return out;
+}
+
+inline py::object category_value_result(const py::object& result,
+                                        std::true_type /* object result */) {
+    const auto dtype = py::module_::import("numpy.dtypes").attr("StringDType")();
+    return result.attr("astype")(dtype);
+}
+
+inline py::object category_value_result(py::object result,
+                                        std::false_type /* object result */) {
+    return result;
+}
+} // namespace detail
+
 // we overload vectorize value for category axis
 template <class R, class U, class Options>
 auto vectorize_value(R (bh::axis::category<U, metadata_t, Options>::*pvalue)(int)
                          const) {
-    return [pvalue](const bh::axis::category<U, metadata_t, Options>& self,
-                    const py::object& arg) -> py::object {
-        auto value = std::mem_fn(pvalue);
-
-        if(detail::is_value<int>(arg)) {
-            auto i = py::cast<int>(arg);
-            return i < self.size() ? py::cast(value(self, i)) : py::none();
+    using A    = bh::axis::category<U, metadata_t, Options>;
+    auto value = std::mem_fn(pvalue);
+    // the element function takes a pointer, not const A&: vectorize fails to
+    // compile with const refs (pybind11 3.1)
+    using is_string = std::is_same<U, std::string>;
+    auto vvalue = py::vectorize(detail::category_value_element<A>(value, is_string{}));
+    return [value, vvalue](const A& self, const py::object& arg) mutable -> py::object {
+        // only objects with __index__ (or integer arrays) are indices
+        auto array = py::array::ensure(arg);
+        if(array && array.ndim() == 0) {
+            const auto i = PyNumber_AsSsize_t(arg.ptr(), nullptr);
+            if(i == -1 && PyErr_Occurred())
+                throw py::error_already_set();
+            if(i < 0 || i >= self.size())
+                throw py::index_error("category index out of range");
+            return py::cast(value(self, static_cast<int>(i)));
         }
-
-        auto indices = py::cast<py::array_t<int>>(arg);
-
-        // this limitation could be removed if we find a way to make object arrays
-        if(indices.ndim() != 1)
-            throw std::invalid_argument("only ndim == 1 supported");
-
-        const auto n = static_cast<std::size_t>(indices.size());
-        py::tuple values(n);
-
-        const auto* pi = indices.data();
-        for(std::size_t k = 0; k < n; ++k) {
-            const auto i = pi[k];
-            unchecked_set(
-                values, k, i < self.size() ? py::cast(value(self, i)) : py::none());
+        auto kind = array ? array.dtype().kind() : '\0';
+        // An explicit float array is never valid; an inferred one can be.
+        if(array && array.size() != 0
+           && (kind == 'O' || (kind == 'f' && !py::isinstance<py::array>(arg)))) {
+            array = detail::category_index_elements(arg, self.size());
+            kind  = 'i';
         }
-
-        return values;
+        if(!array || (array.size() != 0 && kind != 'i' && kind != 'u'))
+            throw py::type_error(
+                py::str("category indices must be integers, not {}").format(arg));
+        // Keep uint64 indices past the end from wrapping to negative int64.
+        if(kind == 'u' && array.itemsize() == 8)
+            array = array.attr("clip")(py::none(), self.size());
+        return detail::category_value_result(vvalue(&self, array), is_string{});
     };
 }
 

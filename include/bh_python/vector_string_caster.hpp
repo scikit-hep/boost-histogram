@@ -33,6 +33,10 @@ struct type_caster<std::vector<std::string>>
                 }
                 return kind == 'S' ? load_from_array_s(arr) : load_from_array_u(arr);
             }
+            // StringDType elements are not fixed width; load them as a
+            // flat sequence, like the fixed-width loaders do
+            if(kind == 'T' && arr.ndim() > 1)
+                return base_t::load(arr.attr("ravel")(), convert);
         }
         return base_t::load(src, convert);
     }

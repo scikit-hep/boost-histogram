@@ -59,7 +59,7 @@ def _isstr(value: Any) -> bool:
     if isinstance(value, (str, bytes)):
         return True
     if isinstance(value, np.ndarray):
-        if value.dtype.kind in {"S", "U"}:
+        if value.dtype.kind in {"S", "U", "T"}:
             return True
         if value.dtype.kind == "O":
             return value.size > 0 and all(_isstr(v) for v in value.flat)
@@ -171,9 +171,16 @@ class Axis:
 
         return self._ax.index(value)  # type: ignore[no-any-return]
 
-    def value(self, index: float) -> float:
+    def value(
+        self, index: np.typing.ArrayLike
+    ) -> float | int | str | np.typing.NDArray[Any]:
         """
-        Return the value(s) given an (fractional) index (or indices).
+        Return the value at an index or an array of values with the same shape
+        as the input. Continuous axes accept fractional indices.
+
+        Category axes require integer indices, and raise IndexError if an index
+        is out of range. Arrays are int32 for IntCategory and StringDType for
+        StrCategory.
         """
 
         return self._ax.value(index)  # type: ignore[no-any-return]
@@ -909,7 +916,9 @@ class AxesTuple(tuple):  # type: ignore[type-arg]
         gen = (s.widths for s in self)
         return ArrayTuple(np.meshgrid(*gen, **self._MGRIDOPTS))
 
-    def value(self, *indexes: float) -> tuple[float, ...]:
+    def value(
+        self, *indexes: np.typing.ArrayLike
+    ) -> tuple[float | int | str | np.typing.NDArray[Any] | None, ...]:
         if len(indexes) != len(self):
             raise IndexError(
                 "Must have the same number of arguments as the number of axes"

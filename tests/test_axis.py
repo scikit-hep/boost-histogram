@@ -846,12 +846,75 @@ class TestCategory(Axis):
         for i, r in enumerate(ref):
             assert a.value(i) == r
         assert a.value(range(3)) == approx(ref)
-        assert a.value(3) is None
-        assert a.value((0, 3)) == approx([ref[0], None])
-        assert a.value(np.array((0, 1, 2, 3))) == approx([ref[0], ref[1], ref[2], None])
-        # may be added in the future
-        with pytest.raises(ValueError):
-            a.value([[2], [2]])
+        values = a.value([[2, 0], [1, 1]])
+        assert isinstance(values, np.ndarray)
+        assert values.tolist() == [[ref[2], ref[0]], [ref[1], ref[1]]]
+        if isinstance(ref[0], str):
+            assert values.dtype == np.dtypes.StringDType()
+        else:
+            assert values.dtype == np.int32
+        for past_end in (3, 2**40, (0, 3), [[2, 0], [3, 1]], np.array([2**40])):
+            with pytest.raises(IndexError):
+                a.value(past_end)
+        assert a.value(np.int64(1)) == ref[1]
+        assert a.value(np.array(1)) == ref[1]
+        assert a.value(np.array([1], dtype=np.uint8)).tolist() == [ref[1]]
+        empty = a.value([])
+        assert empty.shape == (0,)
+        assert empty.dtype == values.dtype
+        with pytest.raises(IndexError):
+            a.value(-1)
+        for bad in (
+            1.0,
+            1.5,
+            np.float64(1),
+            [0.0, 1.0],
+            np.array([1.0]),
+            np.array(1.5),
+            "1",
+        ):
+            with pytest.raises(TypeError):
+                a.value(bad)
+
+    def test_value_large_unsigned(self, growth):
+        indices = np.array([0, 2**63, 2**64 - 1], dtype=np.uint64)
+        strings = bh.axis.StrCategory(["A"], growth=growth)
+        integers = bh.axis.IntCategory([1], growth=growth)
+        with pytest.raises(IndexError):
+            strings.value(indices)
+        with pytest.raises(IndexError):
+            integers.value(indices)
+        with pytest.raises(IndexError):
+            strings.value(indices[1])
+        with pytest.raises(IndexError):
+            integers.value(2**64)
+
+    @pytest.mark.parametrize("ref", [[1, 2, 3], ("A", "B", "C")])
+    def test_value_index_round_trip(self, ref, growth):
+        Cat = bh.axis.StrCategory if isinstance(ref[0], str) else bh.axis.IntCategory
+        a = Cat(ref, growth=growth)
+        indices = [[2, 0], [1, 1]]
+        assert a.index(a.value(indices)).tolist() == indices
+
+    def test_index_string_dtype_numerical(self):
+        strings = np.array(["A"], dtype=np.dtypes.StringDType())
+        with pytest.raises(TypeError):
+            bh.axis.Regular(2, 0, 1).index(strings)
+
+    @pytest.mark.parametrize("ref", [[1, 2, 3], ("A", "B", "C")])
+    def test_value_mixed_integers(self, ref, growth):
+        Cat = bh.axis.StrCategory if isinstance(ref[0], str) else bh.axis.IntCategory
+        a = Cat(ref, growth=growth)
+        # NumPy promotes mixed signed and unsigned integers to float64
+        assert a.value([0, np.uint64(1)]).tolist() == list(ref[:2])
+        assert a.value([[0, np.uint64(1)]]).tolist() == [list(ref[:2])]
+        assert a.value(np.array([0, 1], dtype=object)).tolist() == list(ref[:2])
+        for past_end in ([0, np.uint64(3)], [0, 2**64], [-(2**64), 0], [-1, 0]):
+            with pytest.raises(IndexError):
+                a.value(past_end)
+        for bad in ([0, np.uint64(1), 1.0], [0, 2**64, 1.5], [0, "1"], [[0], [1, 2]]):
+            with pytest.raises(TypeError):
+                a.value(bad)
 
     @pytest.mark.parametrize("ref", [[1, 2, 3], "ABC"])
     def test_edges_centers_widths(self, ref, growth):
