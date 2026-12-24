@@ -28,6 +28,13 @@ Example::
 
 This feature is considered experimental. Removed bins are not added to the overflow bin currently.
 
+``bh.rebin(edges=...)`` and ``bh.rebin(axis=...)`` match each requested edge to
+the nearest source edge, so edges that differ by roundoff are accepted. Whole
+source bins are merged. This lets you add histograms whose variable edges
+differ by roundoff::
+
+    total = first + second[bh.rebin(axis=first.axes[0])]
+
 
 Vectorized indexing
 -------------------

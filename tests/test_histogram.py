@@ -861,6 +861,66 @@ def test_rebin_1d(metadata):
     assert hs.axes[0].metadata == "hi"
 
 
+def test_rebin_rounded_endpoints():
+    # Summed and multiplied edges differ by several float steps
+    axis = bh.axis.Variable(np.cumsum(np.full(100, 0.1)))
+    edges = np.linspace(0.1, 10.0, 100)
+    assert axis.edges[0] == edges[0]
+    assert axis.edges[-1] != edges[-1]
+    target = bh.axis.Variable(edges)
+
+    h = bh.Histogram(axis, storage=bh.storage.Weight())
+    h.fill(np.linspace(0, 11, 500), weight=np.arange(500))
+
+    for tag, expected_axis in (
+        (bh.rebin(edges=edges), axis),
+        (bh.rebin(axis=target), target),
+    ):
+        result = h[tag]
+        assert result.axes[0] == expected_axis
+        np.testing.assert_array_equal(result.view(flow=True), h.view(flow=True))
+
+    merged = (
+        bh.Histogram(target, storage=bh.storage.Weight()) + h[bh.rebin(axis=target)]
+    )
+    np.testing.assert_array_equal(merged.view(flow=True), h.view(flow=True))
+
+
+@pytest.mark.parametrize(
+    ("edges", "message"),
+    [
+        ([1, 2, 3], "start at first bin"),
+        ([0, 1, 2], "end at last bin"),
+        ([-1, 1, 2, 3], "-1 not found"),
+        ([0, 1, 2, 4], "4 not found"),
+    ],
+)
+def test_rebin_endpoints_span_source(edges, message):
+    h = bh.Histogram(bh.axis.Variable([0, 1, 2, 3]))
+    with pytest.raises(ValueError, match=message):
+        h[bh.rebin(edges=edges)]
+
+
+def test_rebin_one_float_step_spans_a_bin():
+    edges = 2.0**53 + 2 * np.arange(4)
+    h = bh.Histogram(bh.axis.Variable(edges))
+    with pytest.raises(ValueError, match="start at first bin"):
+        h[bh.rebin(edges=edges[1:])]
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        [np.nextafter(1.0, 0.0), 1.0, 2.0, 3.0],
+        [1.0, 2.0, 3.0, np.nextafter(3.0, 4.0)],
+    ],
+)
+def test_rebin_rounded_endpoint_cannot_add_a_bin(edges):
+    h = bh.Histogram(bh.axis.Variable([1.0, 2.0, 3.0]))
+    with pytest.raises(ValueError, match="at least one source bin"):
+        h[bh.rebin(edges=edges)]
+
+
 def test_rebin_1d_flow():
     h = bh.Histogram(bh.axis.Regular(5, 0, 5, underflow=True, overflow=True))
     h.fill([-1, 1.1, 2.2, 3.3, 4.4, 5.5])
