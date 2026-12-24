@@ -2093,3 +2093,33 @@ def test_growth_axis_metadata_write_through():
 
     # The copy of a growth axis must hold the same dict as the stored axis
     assert h.axes[0].__dict__ is h.axes[0].__dict__
+
+
+def test_merge_differently_grown_regular_axes():
+    a = bh.Histogram(bh.axis.Regular(4, 0, 1, growth=True))
+    a.fill([0.1, 2.3])
+    b = bh.Histogram(bh.axis.Regular(4, 0, 1, growth=True))
+    b.fill([-1.1, 0.6])
+
+    c = a + b
+    expected = bh.Histogram(bh.axis.Regular(4, 0, 1, growth=True))
+    expected.fill([0.1, 2.3, -1.1, 0.6])
+
+    assert c.axes[0] == expected.axes[0]
+    assert np.array_equal(c.values(), expected.values())
+    assert c.sum() == 4
+
+    # In-place addition matches out-of-place.
+    a += b
+    assert a.axes[0] == expected.axes[0]
+    assert np.array_equal(a.values(), expected.values())
+
+
+def test_merge_differently_grown_regular_axes_mismatch_raises():
+    a = bh.Histogram(bh.axis.Regular(4, 0, 1, growth=True))
+    a.fill([0.1, 2.3])
+    b = bh.Histogram(bh.axis.Regular(2, 0, 1, growth=True))
+    b.fill([-1.1, 0.6])
+
+    with pytest.raises(ValueError, match="axes not mergable"):
+        _ = a + b

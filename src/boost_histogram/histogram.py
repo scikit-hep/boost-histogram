@@ -40,7 +40,7 @@ from boost_histogram import _core
 from . import serialization
 from . import storage as bhs
 from ._utils import cast, register
-from .axis import AxesTuple, Axis, Variable
+from .axis import AxesTuple, Axis, Regular, Variable
 from .storage import Double, Storage
 from .view import MeanView, WeightedMeanView, WeightedSumView, _to_view
 
@@ -939,12 +939,108 @@ class Histogram(typing.Generic[S]):
     def __iadd__(self, other: Histogram[S] | np.typing.NDArray[Any] | float) -> Self:
         if isinstance(other, (int, float)) and other == 0:
             return self
-        self._compute_inplace_op("__iadd__", other)
+        try:
+            self._compute_inplace_op("__iadd__", other)
+        except ValueError as err:
+            if (
+                not isinstance(other, Histogram)
+                or "axes not mergable" not in str(err)
+                or not self._try_merge_growing_regular_axes(other)
+            ):
+                raise
 
         # Addition may change the axes if they can grow
         self.axes = self._generate_axes_()
 
         return self
+
+    def _try_merge_growing_regular_axes(self, other: Histogram[Any]) -> bool:
+        if self.ndim != other.ndim or type(self.storage_type()) is not type(
+            other.storage_type()
+        ):
+            return False
+
+        new_axes: list[Axis] = []
+        self_slices: list[slice] = []
+        other_slices: list[slice] = []
+        dst_self_slices: list[slice] = []
+        dst_other_slices: list[slice] = []
+
+        for ax_a, ax_b in zip(self.axes, other.axes, strict=True):
+            if ax_a == ax_b:
+                new_axes.append(ax_a)
+                self_slices.append(slice(None))
+                other_slices.append(slice(None))
+                dst_self_slices.append(slice(None))
+                dst_other_slices.append(slice(None))
+                continue
+
+            if (
+                not isinstance(ax_a, Regular)
+                or not isinstance(ax_b, Regular)
+                or not ax_a.traits.growth
+                or not ax_b.traits.growth
+                or ax_a.traits != ax_b.traits
+                or ax_a.transform is not None
+                or ax_b.transform is not None
+                or ax_a.metadata != ax_b.metadata
+            ):
+                return False
+
+            width_a = float(ax_a.widths[0])
+            width_b = float(ax_b.widths[0])
+            if not np.isclose(width_a, width_b, rtol=1e-9, atol=1e-12):
+                return False
+            width = width_a
+
+            lo_a, hi_a = float(ax_a.edges[0]), float(ax_a.edges[-1])
+            lo_b, hi_b = float(ax_b.edges[0]), float(ax_b.edges[-1])
+            lo = min(lo_a, lo_b)
+            hi = max(hi_a, hi_b)
+
+            off_a_f = (lo_a - lo) / width
+            off_b_f = (lo_b - lo) / width
+            n_f = (hi - lo) / width
+            off_a = round(off_a_f)
+            off_b = round(off_b_f)
+            n = round(n_f)
+
+            if (
+                abs(off_a_f - off_a) > 1e-6
+                or abs(off_b_f - off_b) > 1e-6
+                or abs(n_f - n) > 1e-6
+            ):
+                return False
+
+            u = int(ax_a.traits.underflow)
+            new_axes.append(
+                Regular(
+                    n,
+                    lo,
+                    hi,
+                    underflow=ax_a.traits.underflow,
+                    overflow=ax_a.traits.overflow,
+                    growth=True,
+                    metadata=ax_a.metadata,
+                )
+            )
+            self_slices.append(slice(u, u + ax_a.size))
+            other_slices.append(slice(u, u + ax_b.size))
+            dst_self_slices.append(slice(u + off_a, u + off_a + ax_a.size))
+            dst_other_slices.append(slice(u + off_b, u + off_b + ax_b.size))
+
+        merged = self.__class__(
+            *new_axes,
+            storage=self.storage_type(),
+            metadata=self.__dict__.get("metadata"),
+        )
+        dst_view = _to_view(merged.view(flow=True))
+        src_self_view = _to_view(self.view(flow=True))
+        src_other_view = _to_view(other.view(flow=True))
+        dst_view[tuple(dst_self_slices)] += src_self_view[tuple(self_slices)]
+        dst_view[tuple(dst_other_slices)] += src_other_view[tuple(other_slices)]
+        self._hist = merged._hist
+        return True
 
     def __radd__(self, other: np.typing.NDArray[Any] | float) -> Self:
         return self + other
