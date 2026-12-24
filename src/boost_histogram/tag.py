@@ -11,7 +11,6 @@ __lazy_modules__ = {
 }
 
 import copy
-import math
 import operator
 from builtins import sum
 from collections.abc import Sequence
@@ -119,16 +118,6 @@ class at:
         return self.value
 
 
-def _matches_rebin_endpoint(value: float, edges: np.typing.NDArray[np.float64]) -> bool:
-    endpoint = float(edges[0])
-    if value == endpoint:
-        return True
-    if len(edges) < 2 or math.nextafter(endpoint, value) != value:
-        return False
-    # Even one floating-point step can reach the next bin on a narrow axis.
-    return abs(float(value) - endpoint) < abs(float(edges[1]) - endpoint) / 2
-
-
 class rebin:
     __slots__ = (
         "axis",
@@ -220,13 +209,14 @@ class rebin:
 
             if newedges is not None and hasattr(axis, "edges"):
                 oldedges = axis.edges
-                if not _matches_rebin_endpoint(newedges[0], oldedges):
+                matched_ixes = [np.abs(oldedges - edge).argmin() for edge in newedges]
+                # Nearest-edge matching, so roundoff is accepted at every edge.
+                if matched_ixes[0] != 0:
                     msg = "Edges must start at first bin"
                     raise ValueError(msg)
-                if not _matches_rebin_endpoint(newedges[-1], oldedges[::-1]):
+                if matched_ixes[-1] != len(oldedges) - 1:
                     msg = "Edges must end at last bin"
                     raise ValueError(msg)
-                matched_ixes = [np.abs(oldedges - edge).argmin() for edge in newedges]
                 missing_edges = [
                     edge
                     for ix, edge in zip(matched_ixes, newedges, strict=False)

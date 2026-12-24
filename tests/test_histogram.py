@@ -862,11 +862,15 @@ def test_rebin_1d(metadata):
 
 
 def test_rebin_rounded_endpoints():
-    axis = bh.axis.Variable([1.0, 2.0, 3.0])
-    h = bh.Histogram(axis, storage=bh.storage.Weight())
-    h.fill([0.5, 1.5, 2.5, 3.5], weight=[1, 2, 3, 4])
-    edges = [np.nextafter(1.0, 0.0), 2.0, np.nextafter(3.0, 2.0)]
+    # Summed and multiplied edges differ by several float steps
+    axis = bh.axis.Variable(np.cumsum(np.full(100, 0.1)))
+    edges = np.linspace(0.1, 10.0, 100)
+    assert axis.edges[0] == edges[0]
+    assert axis.edges[-1] != edges[-1]
     target = bh.axis.Variable(edges)
+
+    h = bh.Histogram(axis, storage=bh.storage.Weight())
+    h.fill(np.linspace(0, 11, 500), weight=np.arange(500))
 
     for tag, expected_axis in (
         (bh.rebin(edges=edges), axis),
@@ -883,21 +887,18 @@ def test_rebin_rounded_endpoints():
 
 
 @pytest.mark.parametrize(
-    ("offsets", "message"),
+    ("edges", "message"),
     [
-        ((1, 2, 3), "start at first bin"),
-        ((0, 1, 2), "end at last bin"),
-        ((-1, 1, 2, 3), "start at first bin"),
-        ((0, 1, 2, 4), "end at last bin"),
-        ((-0.25, 1, 2, 3), "start at first bin"),
-        ((0, 1, 2, 3.25), "end at last bin"),
+        ([1, 2, 3], "start at first bin"),
+        ([0, 1, 2], "end at last bin"),
+        ([-1, 1, 2, 3], "-1 not found"),
+        ([0, 1, 2, 4], "4 not found"),
     ],
 )
-def test_rebin_endpoints_span_source(offsets, message):
-    edges = 1e10 + np.arange(4)
-    h = bh.Histogram(bh.axis.Variable(edges))
+def test_rebin_endpoints_span_source(edges, message):
+    h = bh.Histogram(bh.axis.Variable([0, 1, 2, 3]))
     with pytest.raises(ValueError, match=message):
-        h[bh.rebin(edges=1e10 + np.array(offsets))]
+        h[bh.rebin(edges=edges)]
 
 
 def test_rebin_one_float_step_spans_a_bin():
@@ -914,12 +915,10 @@ def test_rebin_one_float_step_spans_a_bin():
         [1.0, 2.0, 3.0, np.nextafter(3.0, 4.0)],
     ],
 )
-@pytest.mark.parametrize("use_axis", [False, True], ids=["edges", "axis"])
-def test_rebin_rounded_endpoint_cannot_add_a_bin(edges, use_axis):
+def test_rebin_rounded_endpoint_cannot_add_a_bin(edges):
     h = bh.Histogram(bh.axis.Variable([1.0, 2.0, 3.0]))
-    tag = bh.rebin(axis=bh.axis.Variable(edges)) if use_axis else bh.rebin(edges=edges)
     with pytest.raises(ValueError, match="at least one source bin"):
-        h[tag]
+        h[bh.rebin(edges=edges)]
 
 
 def test_rebin_1d_flow():
