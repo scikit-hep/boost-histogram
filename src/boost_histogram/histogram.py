@@ -115,6 +115,13 @@ _variance_storages = _mean_storages | {
     _core.storage.weight_sparse,
 }
 
+# Storages that keep an exact int64 count
+_int_storages = {
+    _core.storage.int64,
+    _core.storage.atomic_int64,
+    _core.storage.int64_sparse,
+}
+
 # Tuple form of ``_histograms`` for fast isinstance checks. The set above is
 # fixed at import time (only ``@register`` reads it), so this never goes stale.
 _histogram_types: tuple[type[CppHistogram], ...] = tuple(_histograms)
@@ -1204,6 +1211,17 @@ class Histogram(typing.Generic[S]):
         weight_ars = _fill_cast(weight, inner=True)
         sample_ars = _fill_cast(sample)
 
+        # NumPy gives a sequence of ints outside its integer range a float or
+        # object dtype, which would be filled as (inexact) doubles.
+        if (
+            isinstance(weight, (list, tuple))
+            and weight
+            and self._hist._storage_type in _int_storages
+            and np.asarray(weight_ars).dtype.kind in "fO"
+            and all(isinstance(w, int) for w in weight)
+        ):
+            raise OverflowError("integer weight does not fit in int64")
+
         # Broadcast scalar positional args to match sample length when sample is an array.
         # This allows e.g. h.fill(0, sample=[1, 2, 3]) to work for Mean/WeightedMean storage.
         if sample_ars is not None:
@@ -1260,8 +1278,7 @@ class Histogram(typing.Generic[S]):
             # Check before splitting, so an overflow in one chunk can't leave a
             # partial fill
             if (
-                self._hist._storage_type
-                in {_core.storage.int64, _core.storage.atomic_int64}
+                self._hist._storage_type in _int_storages
                 and weight_arr.dtype.kind == "u"
                 and np.any(weight_arr > np.iinfo(np.int64).max)
             ):
