@@ -272,7 +272,11 @@ class WeightedSumView(View):
 
     def _unary(self, raw: Any, out: Any, ufunc: Ufunc, **kwargs: Any) -> None:
         ufunc(raw["value"], out=out["value"], **kwargs)
-        out["variance"] = raw["variance"]
+        if "where" in kwargs:
+            mask = np.broadcast_to(np.asarray(kwargs["where"], dtype=bool), out.shape)
+            out["variance"][mask] = np.broadcast_to(raw["variance"], out.shape)[mask]
+        else:
+            out["variance"] = raw["variance"]
 
     def _combine(
         self, raw1: Any, raw2: Any, out: Any, ufunc: Ufunc, **kwargs: Any
