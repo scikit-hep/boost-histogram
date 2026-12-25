@@ -866,6 +866,7 @@ def test_mean_sparse_requires_sample():
     assert h[1] == bh.accumulators.Mean(count=2, value=2, variance=2)
 
 
+@pytest.mark.skipif(sys.platform.startswith("emscripten"), reason="needs threads")
 def test_weight_sparse_threaded_fill():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 5, 10_000)
@@ -878,6 +879,7 @@ def test_weight_sparse_threaded_fill():
     np.testing.assert_allclose(h.variances(), ref.variances())
 
 
+@pytest.mark.skipif(sys.platform.startswith("emscripten"), reason="needs threads")
 @all_sparse
 def test_threaded_coo_and_pickle(sparse_storage, dense_storage, w, s):
     # to_coo, from_coo (scalar scale, UHI) and pickle release the GIL; run
