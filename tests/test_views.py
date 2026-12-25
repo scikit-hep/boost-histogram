@@ -112,6 +112,15 @@ def test_view_unary(v):
     assert v.variance == approx(v2.variance)
 
 
+@pytest.mark.parametrize("operation", [np.positive, np.negative])
+def test_view_unary_where(v, operation):
+    out = v * 2
+    operation(v, out=out, where=[True, False, True, False])
+
+    assert out.value == approx([0, 6, operation(2), 2])
+    assert out.variance == approx([0, 12, 2, 4])
+
+
 def test_view_add_same(v):
     v2 = v + v
 
