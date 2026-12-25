@@ -310,6 +310,27 @@ class WeightedSumView(View):
             ufunc(raw1**2, raw2["variance"], out=out["variance"], **kwargs)
 
 
+def _combined_mean(
+    n1: Any, mu1: Any, n2: Any, mu2: Any, total: Any
+) -> np.typing.NDArray[Any]:
+    """Weight-weighted average of two means, matching C++ ``combined_mean``.
+
+    Equal means are kept exactly, and the weighted sum is rescaled when it
+    overflows. The result is 0 (not NaN) where both operands are empty.
+    """
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        weighted_sum = n1 * mu1 + n2 * mu2
+        nonzero = total != 0
+        value = np.where(nonzero, weighted_sum / np.where(nonzero, total, 1), 0.0)
+        rescale = nonzero & ~np.isfinite(weighted_sum) & np.isfinite(total)
+        if np.any(rescale):
+            safe_total = np.where(rescale, total, 1)
+            rescaled = (n1 / safe_total) * mu1 + (n2 / safe_total) * mu2
+            value = np.where(rescale, rescaled, value)
+        result: np.typing.NDArray[Any] = np.where(nonzero & (mu1 == mu2), mu1, value)
+    return result
+
+
 class _MeanArithmetic:
     """Combine + scalar-scaling arithmetic shared by the mean-like views.
 
@@ -348,19 +369,37 @@ class _MeanArithmetic:
         mu1, mu2 = raw1["value"], raw2["value"]
 
         total = n1 + n2
-        # New mean = weight-weighted average; 0 (not NaN) where both are empty.
-        new_value = np.zeros_like(total)
-        np.divide(n1 * mu1 + n2 * mu2, total, out=new_value, where=total != 0)
+        new_value = _combined_mean(n1, mu1, n2, mu2, total)
 
-        # ``deltas`` uses the *new* value; empty operands contribute nothing.
-        # Compute every field into a fresh array *before* writing, so an
-        # in-place ``v += other`` (where ``out`` aliases ``raw1``) is correct.
-        new_deltas = (
-            raw1[deltas]
-            + raw2[deltas]
-            + n1 * (new_value - mu1) ** 2
-            + n2 * (new_value - mu2) ** 2
+        # ``deltas`` uses the *new* value. Compute every field into a fresh
+        # array *before* writing, so an in-place ``v += other`` (where ``out``
+        # aliases ``raw1``) is correct.
+        with np.errstate(invalid="ignore"):
+            new_deltas = (
+                raw1[deltas]
+                + raw2[deltas]
+                + n1 * (new_value - mu1) ** 2
+                + n2 * (new_value - mu2) ** 2
+            )
+
+        # An operand with zero total weight contributes only its squared
+        # weights: cancelled weights leave a non-finite mean. A NaN mean marks
+        # samples lost in an earlier merge, so it must propagate.
+        use2 = (n1 == 0) & (n2 != 0)
+        if weight_sq is not None:
+            use2 |= (n1 == 0) & (raw1[weight_sq] == 0) & (raw2[weight_sq] != 0)
+        use1 = (n2 == 0) & ~use2
+        new_value = np.where(use1, mu1, np.where(use2, mu2, new_value))
+        new_deltas = np.where(
+            use1, raw1[deltas], np.where(use2, raw2[deltas], new_deltas)
         )
+        lost = (
+            ((n1 == 0) & np.isnan(mu1))
+            | ((n2 == 0) & np.isnan(mu2))
+            | ((total == 0) & (n1 != 0) & (n2 != 0))
+        )
+        new_value = np.where(lost, np.nan, new_value)
+        new_deltas = np.where(lost, np.nan, new_deltas)
         new_weight_sq = None if weight_sq is None else raw1[weight_sq] + raw2[weight_sq]
 
         out[weight] = total
@@ -425,7 +464,11 @@ class _MeanArithmetic:
             self._WEIGHT_SQ_FIELD,
         )
         counts = raw[weight]
-        values = raw["value"]
+        # Cancelled weights leave a non-finite mean, so skip zero-weight bins
+        # unless nothing else is being reduced.
+        skip = (counts == 0) & np.any(counts != 0, axis=axis, keepdims=True)
+        values = np.where(skip, 0.0, raw["value"])
+        old_deltas = np.where(skip, 0.0, raw[deltas])
 
         def reduce(array: Any, *, keep: bool = keepdims) -> Any:
             return np.add.reduce(array, axis=axis, keepdims=keep)  # type: ignore[call-overload]
@@ -442,7 +485,7 @@ class _MeanArithmetic:
             mean_b = np.where(
                 total_b != 0, reduce(counts * values, keep=True) / total_b, 0.0
             )
-            new_deltas = reduce(raw[deltas]) + reduce(counts * (values - mean_b) ** 2)
+            new_deltas = reduce(old_deltas) + reduce(counts * (values - mean_b) ** 2)
 
         out_fields: dict[str, Any] = {
             weight: total,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import math
 import operator
 
@@ -307,6 +308,36 @@ def test_empty_axis_histogram(storage):
     )
     assert h2d.sum() == h2d.storage_type.accumulator()
     assert h2d.sum(flow=True) == h2d.storage_type.accumulator()
+
+
+@pytest.mark.parametrize(
+    ("storage", "weight"),
+    [(bh.storage.Mean(), None), (bh.storage.WeightedMean(), [1, 1, 2])],
+)
+def test_non_uniform_rebin_profile(storage, weight):
+    h = bh.Histogram(bh.axis.Regular(5, 0, 5), storage=storage)
+    expected = bh.Histogram(bh.axis.Variable([0, 2, 4, 5]), storage=storage)
+    for hist in (h, expected):
+        hist.fill([0.5, 0.5, 1.5], sample=[1, 3, 8], weight=weight)
+        # Two populated bins with equal means and a singleton bin with zero variance.
+        hist.fill([2.5, 3.5] * 10, sample=[1e307] * 20)
+        hist.fill([4.5] * 3, sample=[0.1] * 3)
+    assert h[bh.rebin(groups=[2, 2, 1])] == expected
+
+
+def test_rebin_cancelled_weights():
+    h = bh.Histogram(bh.axis.Regular(4, 0, 4), storage=bh.storage.WeightedMean())
+    h.fill([0, 0, 2, 3, 3], sample=[1, 2, 1, 2, 3], weight=[1, -1, 2, 1, -1])
+
+    grouped = h[bh.rebin(groups=[2, 2])]
+    assert grouped[0] == h[0]
+    assert grouped[1].sum_of_weights == 2
+    assert grouped[1].sum_of_weights_squared == 6
+    assert grouped[1].value == 1
+    assert grouped[1]._sum_of_weighted_deltas_squared == 0
+
+    assert h[bh.rebin(2)][1] == grouped[1]
+    assert h[2:4:sum] == grouped[1]
 
 
 # Issue #971
@@ -738,3 +769,37 @@ def test_multi_cell_growth_preserves_contents(nelem):
     assert grown.view(flow=True) == approx(predeclared.view(flow=True))
     # Sum of all fill values is 9.5
     assert grown.view().reshape(nelem, -1).sum(axis=1) == approx(9.5 * scales)
+
+
+@pytest.mark.parametrize("storage", [bh.storage.Mean(), bh.storage.WeightedMean()])
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_merge_order_with_partial_cancellation(storage, order):
+    samples = np.array([1.0, 2.0, 4.0])[list(order)]
+    weights = np.array([1.0, -1.0, 2.0])[list(order)]
+    h = bh.Histogram(bh.axis.Regular(3, 0, 3), storage=storage)
+    h.fill([0, 1, 2], sample=samples, weight=weights)
+
+    # (1 - 2 + 8) / 2
+    assert h.sum().value == pytest.approx(3.5)
+    assert h.sum(flow=True).value == pytest.approx(3.5)
+    assert h[bh.rebin(groups=[3])][0].value == pytest.approx(3.5)
+    assert h.view().sum().value == pytest.approx(3.5)
+
+    # Pairwise merges cannot recover from a cancelled partial sum
+    cancels = weights[0] + weights[1] == 0
+    expected = pytest.approx(np.nan if cancels else 3.5, nan_ok=True)
+    view = h.view()
+    chained_view = view[0:1] + view[1:2] + view[2:3]
+    assert chained_view.value[0] == expected
+    assert (h[0] + h[1] + h[2]).value == expected
+    assert h[bh.rebin(3)][0].value == expected
+
+
+@pytest.mark.parametrize("storage", [bh.storage.Mean(), bh.storage.WeightedMean()])
+def test_group_rebin_folds_underflow_profile(storage):
+    h = bh.Histogram(bh.axis.Regular(2, 0, 2, overflow=True), storage=storage)
+    h.fill([-1, 0, 2], sample=[4, 1, 2], weight=[2, 1, -1])
+    new_axis = bh.axis.IntCategory([0])
+    result = h[bh.rebin(groups=[2], axis=new_axis)]
+    # Underflow and overflow are both folded into the category overflow bin
+    assert result[bh.overflow].value == pytest.approx(6)

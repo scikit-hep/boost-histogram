@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <bh_python/accumulators/combined_mean.hpp>
 #include <boost/core/nvp.hpp>
 #include <boost/histogram/weight.hpp>
 
+#include <cmath>
 #include <limits>
 
 namespace accumulators {
@@ -65,8 +67,25 @@ struct weighted_mean {
     }
 
     weighted_mean& operator+=(const weighted_mean& rhs) {
-        if(rhs.sum_of_weights == 0)
+        if(rhs.sum_of_weights == 0 && rhs.sum_of_weights_squared == 0)
             return *this;
+        if(sum_of_weights == 0 && sum_of_weights_squared == 0)
+            return *this = rhs;
+
+        // Opposite weights can cancel, which leaves a non-finite mean. Such an
+        // operand contributes only its squared weights, unless its mean is NaN:
+        // that marks samples lost in an earlier merge.
+        if(sum_of_weights == 0 || rhs.sum_of_weights == 0) {
+            const bool lost  = (sum_of_weights == 0 && std::isnan(value))
+                               || (rhs.sum_of_weights == 0 && std::isnan(rhs.value));
+            const auto wsum2 = sum_of_weights_squared + rhs.sum_of_weights_squared;
+            if(rhs.sum_of_weights != 0)
+                *this = rhs;
+            sum_of_weights_squared = wsum2;
+            if(lost)
+                set_mean_lost();
+            return *this;
+        }
 
         const auto mu1 = value;
         const auto mu2 = rhs.value;
@@ -75,8 +94,12 @@ struct weighted_mean {
 
         sum_of_weights += rhs.sum_of_weights;
         sum_of_weights_squared += rhs.sum_of_weights_squared;
+        if(sum_of_weights == 0) {
+            set_mean_lost();
+            return *this;
+        }
 
-        value = (n1 * mu1 + n2 * mu2) / sum_of_weights;
+        value = detail::combined_mean(n1, mu1, n2, mu2, sum_of_weights);
 
         _sum_of_weighted_deltas_squared += rhs._sum_of_weighted_deltas_squared;
         _sum_of_weighted_deltas_squared
@@ -118,6 +141,11 @@ struct weighted_mean {
         ar& boost::make_nvp("value", value);
         ar& boost::make_nvp("_sum_of_weighted_deltas_squared",
                             _sum_of_weighted_deltas_squared);
+    }
+
+    void set_mean_lost() noexcept {
+        value                           = std::numeric_limits<value_type>::quiet_NaN();
+        _sum_of_weighted_deltas_squared = value;
     }
 
     value_type sum_of_weights{};

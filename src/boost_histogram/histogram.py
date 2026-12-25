@@ -287,25 +287,30 @@ def _expand_ellipsis(indexes: Iterable[Any], rank: int) -> list[Any]:
     raise IndexError("an index can only have a single ellipsis ('...')")
 
 
-def _combine_group_contents(
+def _merge_group(
     new_view: np.typing.NDArray[Any],
     reduced_view: np.typing.NDArray[Any],
     i: int,
-    j: int,
+    sources: list[int],
     jj: int,
 ) -> None:
     """
-    Add bin ``j`` (along view dimension ``i``) of ``reduced_view`` into bin
-    ``jj`` of ``new_view``, in-place. Used for rebinning with groups.
+    Merge the bins ``sources`` (along view dimension ``i``) of ``reduced_view``
+    into the empty bin ``jj`` of ``new_view``. Used for rebinning with groups.
     """
     pos = (slice(None),) * i
     new_idx: tuple[slice | int | EllipsisType, ...] = (*pos, jj, ...)
-    old_idx: tuple[slice | int | EllipsisType, ...] = (*pos, j, ...)
-    if new_view.dtype.names:
-        for field in new_view.dtype.names:
-            new_view[new_idx][field] += reduced_view[old_idx][field]
+    if len(sources) == 1:
+        old_idx: tuple[slice | int | EllipsisType, ...] = (*pos, sources[0], ...)
+        new_view[new_idx] = reduced_view[old_idx]
+    elif new_view.dtype.names:
+        # Merge all bins at once: pairwise merges can cancel part way
+        bins = np.moveaxis(np.asarray(reduced_view), i, 0)[sources]
+        new_view[new_idx] = _core.accumulators._merge(bins)
     else:
-        new_view[new_idx] += reduced_view[old_idx]
+        for j in sources:
+            old_idx = (*pos, j, ...)
+            new_view[new_idx] += reduced_view[old_idx]
 
 
 H = TypeVar("H", bound="Histogram[Any]")
@@ -2098,12 +2103,10 @@ class Histogram(typing.Generic[S]):
         # If the old axis has an overflow bin but the new one does not, the
         # old overflow contents are dropped (the bin is simply not consumed).
 
+        sources: dict[int, list[int]] = {}
         for new_j, group in enumerate(groups):
-            for _ in range(group):
-                _combine_group_contents(
-                    new_view, reduced_view, view_i, j, new_j + new_j_base
-                )
-                j += 1
+            sources[new_j + new_j_base] = list(range(j, j + group))
+            j += group
 
         if (
             old_axis.traits_underflow
@@ -2114,7 +2117,10 @@ class Histogram(typing.Generic[S]):
             # On an unordered (categorical) axis every out-of-range entry
             # lands in the overflow bin, so the old underflow contents are
             # added to the new overflow bin -- exactly once.
-            _combine_group_contents(new_view, reduced_view, view_i, 0, -1)
+            sources.setdefault(new_view.shape[view_i] - 1, []).append(0)
+
+        for new_j, old_bins in sources.items():
+            _merge_group(new_view, reduced_view, view_i, old_bins, new_j)
 
         return new_reduced
 
