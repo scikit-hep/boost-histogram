@@ -37,6 +37,28 @@ def test_view_mul(v):
     assert v.variance == approx([0, 12, 8, 4])
 
 
+@pytest.mark.parametrize("op", [np.add, np.subtract, np.multiply, np.divide])
+@pytest.mark.parametrize(
+    "factor", [np.int8(12), np.array([1, 20, 30, 40], dtype=np.uint8), np.float16(300)]
+)
+def test_view_scalar_variance_precision(v, op, factor):
+    expected = op(v, np.float64(factor))
+    result = op(v, factor)
+    assert result.value == approx(expected.value)
+    assert result.variance == approx(expected.variance)
+    if op is not np.divide:
+        reverse = op(factor, v)
+        assert reverse.variance == approx(expected.variance)
+
+
+@pytest.mark.parametrize("op", [np.add, np.multiply])
+def test_view_inplace_value_operand(v, op):
+    expected = op(v, v.value.copy())
+    op(v, v.value, out=v)
+    assert v.value == approx(expected.value)
+    assert v.variance == approx(expected.variance)
+
+
 def test_view_div(v):
     v2 = v / 2
     assert v2.value == approx([0, 1.5, 1, 0.5])
