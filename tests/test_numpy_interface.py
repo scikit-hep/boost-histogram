@@ -217,6 +217,24 @@ def test_histogram_multicell_weights_shape(weights):
         )
 
 
+@pytest.mark.parametrize("ndim", [1, 2])
+def test_histogramdd_multicell_density(ndim):
+    sample = (np.array([0.5, 1.5, 2.5]), np.array([1.5, 0.5, 2.5]))[:ndim]
+    bins = (np.array([0.0, 1.0, 3.0]),) * ndim
+    weights = np.array([[1.0, 4.0], [2.0, 1.0], [1.0, 3.0]])
+    values, _ = bh.numpy.histogramdd(
+        sample,
+        bins=bins,
+        weights=weights,
+        density=True,
+        storage=bh.storage.MultiCell(2),
+    )
+
+    for i, weight in enumerate(weights.T):
+        expected, _ = np.histogramdd(sample, bins=bins, weights=weight, density=True)
+        np.testing.assert_allclose(values[i], expected)
+
+
 def test_histogram_nans():
     x = np.array([0, 1, 2, 3, np.nan])
 

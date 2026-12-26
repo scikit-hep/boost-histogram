@@ -7,6 +7,7 @@ __lazy_modules__ = {
     f"{__spec__.parent}.histogram",
 }
 
+import builtins
 import contextlib
 import typing
 from collections.abc import Sequence
@@ -150,6 +151,10 @@ def histogramdd(
         # Divide by one axis at a time, as NumPy does; the bin volume can overflow
         for widths in np.ix_(*(np.diff(e) for e in edges)):
             result = result / widths
+        if isinstance(storage, _storage.MultiCell):
+            # Each entry on the leading axis is an independent histogram.
+            axes = tuple(builtins.range(1, values.ndim))
+            return result / np.sum(values, axis=axes, keepdims=True), edges
         return result / np.sum(values), edges
 
     # Note: this is view=True since users have to ask explicitly for special
