@@ -281,24 +281,32 @@ class WeightedSumView(View):
         ufunc(raw1["value"], raw2["value"], out=out["value"], **kwargs)
         np.add(raw1["variance"], raw2["variance"], out=out["variance"], **kwargs)
 
+    def _square_scalar(self, scalar: Any) -> Any:
+        # Square in at least the variance dtype to avoid integer or float16
+        # overflow. Do this before writing values since scalar may alias out.
+        return np.square(scalar, dtype=np.result_type(scalar, self.dtype["variance"]))
+
     def _add_scalar(
         self, raw1: Any, raw2: Any, out: Any, ufunc: Ufunc, **kwargs: Any
     ) -> None:
         # The scalar/array operand is treated as a constant with variance s**2.
         if raw1.dtype == self.dtype:
+            squared = self._square_scalar(raw2)
             ufunc(raw1["value"], raw2, out=out["value"], **kwargs)
-            np.add(raw1["variance"], raw2**2, out=out["variance"], **kwargs)
+            np.add(raw1["variance"], squared, out=out["variance"], **kwargs)
         else:
+            squared = self._square_scalar(raw1)
             ufunc(raw1, raw2["value"], out=out["value"], **kwargs)
-            np.add(raw1**2, raw2["variance"], out=out["variance"], **kwargs)
+            np.add(squared, raw2["variance"], out=out["variance"], **kwargs)
 
     def _scale(
         self, raw1: Any, raw2: Any, out: Any, ufunc: Ufunc, **kwargs: Any
     ) -> None:
         # Multiplying/dividing by a scalar scales the variance by s**2.
         if raw1.dtype == self.dtype:
+            squared = self._square_scalar(raw2)
             ufunc(raw1["value"], raw2, out=out["value"], **kwargs)
-            ufunc(raw1["variance"], raw2**2, out=out["variance"], **kwargs)
+            ufunc(raw1["variance"], squared, out=out["variance"], **kwargs)
         elif ufunc in {np.divide, np.floor_divide}:
             # ``scalar / view``: the reciprocal of a weighted sum is not a
             # linear scaling, so no meaningful variance can be propagated.
@@ -306,8 +314,9 @@ class WeightedSumView(View):
                 f"Cannot divide a scalar or array by a {self.__class__.__name__}"
             )
         else:
+            squared = self._square_scalar(raw1)
             ufunc(raw1, raw2["value"], out=out["value"], **kwargs)
-            ufunc(raw1**2, raw2["variance"], out=out["variance"], **kwargs)
+            ufunc(squared, raw2["variance"], out=out["variance"], **kwargs)
 
 
 class _MeanArithmetic:
