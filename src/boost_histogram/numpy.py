@@ -97,6 +97,16 @@ def histogramdd(
 
     rank = len(a)
 
+    # Each coordinate vector has one entry per sample. Check before fill can
+    # broadcast a scalar weight or flatten a column of weights.
+    if weights is not None and rank:
+        expected_shape = np.shape(a[0])
+        if isinstance(storage, _storage.MultiCell):
+            expected_shape += (storage.nelem,)
+        # NumPy skips weight validation for empty samples.
+        if expected_shape[0] and np.shape(weights) != expected_shape:
+            raise ValueError(f"weights should have shape {expected_shape}.")
+
     # Integer bins: all the same
     with contextlib.suppress(TypeError):
         bins = (int(bins),) * rank  # type: ignore[arg-type]
@@ -243,6 +253,10 @@ def histogram(
 
     if isinstance(bins, str):
         bins = np.histogram_bin_edges(a, bins, range, weights)
+
+    # histogramdd turns a scalar sample into a one-element vector.
+    if not shape and weights is not None:
+        weights = np.atleast_1d(weights)
 
     # TODO: make sure all types work at runtime (type ignore below)
     # I think it's safe and the union is in the wrong place

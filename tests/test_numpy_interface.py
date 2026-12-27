@@ -162,6 +162,46 @@ def test_histogramdd_object():
         bh.numpy.histogramdd([x, y, z], density=True, histogram=bh.Histogram)
 
 
+@pytest.mark.parametrize("entry", ["histogram2d", "histogramdd"])
+@pytest.mark.parametrize("weights", [2.0, np.ones(2), np.ones((3, 1))])
+def test_multidimensional_weights_shape(entry, weights):
+    x = np.arange(3)
+    args = (x, x) if entry == "histogram2d" else (np.column_stack((x, x)),)
+
+    with pytest.raises(ValueError):
+        getattr(np, entry)(*args, weights=weights)
+    with pytest.raises(ValueError):
+        getattr(bh.numpy, entry)(*args, weights=weights)
+
+
+def test_histogramdd_empty_scalar_weight():
+    sample = np.empty((0, 2))
+    expected, _ = np.histogramdd(sample, bins=2, weights=2.0)
+    actual, _ = bh.numpy.histogramdd(sample, bins=2, weights=2.0)
+    assert actual == approx(expected)
+
+
+@pytest.mark.parametrize("as_array", [False, True])
+def test_histogramdd_per_sample_weights(as_array):
+    x, y = [0, 0, 1], [1, 1, 0]
+    sample = np.column_stack((x, y)) if as_array else (x, y)
+    weights = np.array([[1, 2], [3, 7], [5, 11]])
+    values, _ = bh.numpy.histogramdd(
+        sample, bins=2, weights=weights, storage=bh.storage.MultiCell(2)
+    )
+
+    for i, column in enumerate(weights.T):
+        expected, _ = np.histogramdd(sample, bins=2, weights=column)
+        actual, _ = bh.numpy.histogramdd(sample, bins=2, weights=column)
+        assert actual == approx(expected)
+        assert values[i] == approx(expected)
+
+
+def test_histogram_scalar_weight():
+    values, _ = bh.numpy.histogram(1.0, bins=1, weights=2.0)
+    np.testing.assert_array_equal(values, [2.0])
+
+
 def test_histogram_weights():
     x = np.array([0.3, 0.3, 0.1, 0.8, 0.34, 0.03, 0.32, 0.65])
     weights = np.array([0.4, 0.5, 0.22, 0.65, 0.32, 0.01, 0.23, 1.98])
