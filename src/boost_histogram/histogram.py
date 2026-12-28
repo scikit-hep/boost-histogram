@@ -1292,53 +1292,31 @@ class Histogram(typing.Generic[S]):
         else:
             samples = np.array_split(np.asarray(sample_ars), threads)
 
-        if self._hist._storage_type is _core.storage.atomic_int64:
-
-            def work(
-                weight: ArrayLike | None,
-                sample: ArrayLike | None,
-                *args: np.typing.NDArray[Any],
-            ) -> None:
-                self._hist.fill(*args, weight=weight, sample=sample)
-
-        else:
-            sum_lock = threading.Lock()
-
-            def work(
-                weight: ArrayLike | None,
-                sample: ArrayLike | None,
-                *args: np.typing.NDArray[Any],
-            ) -> None:
-                # The copy and the merge both release the GIL, so a copy made
-                # while another worker merges would read a histogram that is
-                # changing. The lock keeps every access to self._hist ordered.
-                with sum_lock:
-                    local_hist = copy.copy(self._hist)
-                local_hist.reset()
-                local_hist.fill(*args, weight=weight, sample=sample)
-                with sum_lock:
-                    self._hist += local_hist
-
-        # A worker exception must not be lost; the histogram would silently
-        # hold too few entries.
-        errors: list[Exception] = []
-        error_lock = threading.Lock()
+        results: list[CppHistogram | Exception | None] = [None] * threads
 
         def fun(
+            index: int,
             weight: ArrayLike | None,
             sample: ArrayLike | None,
             *args: np.typing.NDArray[Any],
         ) -> None:
             try:
-                work(weight, sample, *args)
+                if self._hist._storage_type is _core.storage.atomic_int64:
+                    self._hist.fill(*args, weight=weight, sample=sample)
+                    return
+
+                local_hist = copy.copy(self._hist)
+                local_hist.reset()
+                local_hist.fill(*args, weight=weight, sample=sample)
+                results[index] = local_hist
             # Any worker error must reach the caller, so catch them all
             except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
-                with error_lock:
-                    errors.append(err)
+                results[index] = err
 
+        chunks = zip(weights, samples, *data, strict=False)
         thread_list = [
-            threading.Thread(target=fun, args=arrays)
-            for arrays in zip(weights, samples, *data, strict=False)
+            threading.Thread(target=fun, args=(i, *arrays))
+            for i, arrays in enumerate(chunks)
         ]
 
         for thread in thread_list:
@@ -1347,12 +1325,23 @@ class Histogram(typing.Generic[S]):
         for thread in thread_list:
             thread.join()
 
-        if growth:
-            # Workers can grow the axes before another worker's error is raised.
-            self.axes = self._generate_axes_()
+        # Merge only after all copies have finished, in input order so that
+        # scheduling cannot change category positions or floating-point sums.
+        error = None
+        try:
+            for result in results:
+                if isinstance(result, Exception):
+                    if error is None:
+                        error = result
+                elif result is not None:
+                    self._hist += result
+        finally:
+            if growth:
+                # A successful chunk can grow the axes even if another failed.
+                self.axes = self._generate_axes_()
 
-        if errors:
-            raise errors[0]
+        if error is not None:
+            raise error
 
         return self
 
