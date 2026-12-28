@@ -304,10 +304,8 @@ def _combine_group_contents(
     if new_view.dtype.names in (MeanView._FIELDS, WeightedMeanView._FIELDS):
         # Mean accumulators need a weighted merge rather than a field-wise sum.
         # Keep the indexed dimension so that a single bin remains an array view.
-        j_norm = j + reduced_view.shape[i] if j < 0 else j
-        jj_norm = jj + new_view.shape[i] if jj < 0 else jj
-        target = new_view[(*pos, slice(jj_norm, jj_norm + 1), ...)]
-        source = reduced_view[(*pos, slice(j_norm, j_norm + 1), ...)]
+        target = np.expand_dims(new_view[new_idx], axis=i)
+        source = np.expand_dims(reduced_view[old_idx], axis=i)
         wrapped = _to_view(target)
         assert isinstance(wrapped, (MeanView, WeightedMeanView))
         wrapped._combine(target, source, target, np.add)
