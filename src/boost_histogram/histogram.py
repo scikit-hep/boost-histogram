@@ -944,7 +944,7 @@ class Histogram(typing.Generic[S]):
         except ValueError as err:
             if (
                 not isinstance(other, Histogram)
-                or "axes not mergable" not in str(err)
+                or "axes not mergeable" not in str(err)
                 or not self._try_merge_growing_regular_axes(other)
             ):
                 raise
