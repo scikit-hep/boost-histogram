@@ -944,7 +944,7 @@ class Histogram(typing.Generic[S]):
         except ValueError as err:
             if (
                 not isinstance(other, Histogram)
-                or "axes not mergeable" not in str(err)
+                or "axes not mergable" not in str(err)
                 or not self._try_merge_growing_regular_axes(other)
             ):
                 raise
@@ -980,7 +980,10 @@ class Histogram(typing.Generic[S]):
                 or not isinstance(ax_b, Regular)
                 or not ax_a.traits.growth
                 or not ax_b.traits.growth
-                or ax_a.traits != ax_b.traits
+            ):
+                return False
+            if (
+                ax_a.traits != ax_b.traits
                 or ax_a.transform is not None
                 or ax_b.transform is not None
                 or ax_a.metadata != ax_b.metadata

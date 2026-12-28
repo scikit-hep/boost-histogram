@@ -2121,5 +2121,5 @@ def test_merge_differently_grown_regular_axes_mismatch_raises():
     b = bh.Histogram(bh.axis.Regular(2, 0, 1, growth=True))
     b.fill([-1.1, 0.6])
 
-    with pytest.raises(ValueError, match="axes not mergeable"):
+    with pytest.raises(ValueError, match="axes not mergable"):
         _ = a + b
