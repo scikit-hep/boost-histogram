@@ -226,6 +226,32 @@ def test_threaded_category_growth(threads):
     assert hist_2 == hist_1
 
 
+def test_threaded_category_growth_preserves_input_order(monkeypatch):
+    # Finish the chunks in reverse, without relying on scheduler timing.
+    start = threading.Thread.start
+    pending = []
+
+    def start_reversed(thread):
+        pending.append(thread)
+        if len(pending) == 3:
+            for worker in reversed(pending):
+                start(worker)
+                worker.join()
+
+    # The existing bin also distinguishes the two reduction orders.
+    values = ["x", "a", "x", "b", "x", "c"]
+    weights = [1e16, 2.0, -1e16, 3.0, 1.0, 4.0]
+    hist = bh.Histogram(bh.axis.StrCategory(["x"], growth=True))
+    expected = hist.copy().fill(values, weight=weights)
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start_reversed)
+        hist.fill(values, weight=weights, threads=3)
+
+    assert hist[0] == expected[0] == 1.0
+    assert list(hist.axes[0]) == list(expected.axes[0])
+    assert hist == expected
+
+
 def test_failed_threaded_growth_fill_keeps_axes_in_sync():
     hist = bh.Histogram(
         bh.axis.StrCategory([], growth=True), storage=bh.storage.Weight()
