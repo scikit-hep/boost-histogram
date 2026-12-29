@@ -11,6 +11,7 @@ from ._core import storage as store  # pylint: disable=no-name-in-module
 
 __all__ = [
     "AtomicInt64",
+    "Collector",
     "Double",
     "DoubleSparse",
     "Int64",
@@ -22,6 +23,7 @@ __all__ = [
     "Unlimited",
     "Weight",
     "WeightSparse",
+    "WeightedCollector",
     "WeightedMean",
     "WeightedMeanSparse",
 ]
@@ -47,6 +49,8 @@ class Storage:
             type[
                 int
                 | float
+                | accumulators.Values
+                | accumulators.WeightedValues
                 | accumulators.WeightedMean
                 | accumulators.WeightedSum
                 | accumulators.Mean
@@ -136,3 +140,11 @@ class MultiCell(store.multi_cell, Storage, family=boost_histogram):
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}({self.nelem})"
+
+
+class Collector(store.collector, Storage, family=boost_histogram):
+    accumulator = accumulators.Values
+
+
+class WeightedCollector(store.weighted_collector, Storage, family=boost_histogram):
+    accumulator = accumulators.WeightedValues
