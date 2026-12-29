@@ -102,10 +102,19 @@ class View(np.ndarray[Any, Any]):
                 out_array[...] = reduced
                 return out_array.view(self.__class__)
 
-        masked_mean = (
-            isinstance(self, (MeanView, WeightedMeanView))
-            and method == "__call__"
-            and ufunc in {np.add, np.multiply, np.divide}
+        masked_arithmetic = (
+            method == "__call__"
+            and (
+                (
+                    isinstance(self, (MeanView, WeightedMeanView))
+                    and ufunc in {np.add, np.multiply, np.divide}
+                )
+                or (
+                    isinstance(self, WeightedSumView)
+                    and ufunc
+                    in {np.add, np.subtract, np.multiply, np.divide, np.floor_divide}
+                )
+            )
             and "where" in kwargs
         )
         result: np.typing.NDArray[Any]
@@ -117,8 +126,8 @@ class View(np.ndarray[Any, Any]):
                 shapes.append(np.shape(kwargs["where"]))
             result = np.empty(np.broadcast_shapes(*shapes), self.dtype)
 
-        if masked_mean:
-            # Apply mean arithmetic only to selected bins, including when out
+        if masked_arithmetic:
+            # Apply arithmetic only to selected bins, including when out
             # aliases an input. This also avoids evaluating masked divisors.
             mask = np.zeros(result.shape, dtype=np.bool_)
             np.copyto(mask, True, where=kwargs.pop("where"))
