@@ -470,6 +470,29 @@ def test_mean_view_scalar_scale():
     assert v2.value == approx(v.value / 2)
 
 
+@pytest.mark.parametrize("storage", [bh.storage.Mean, bh.storage.WeightedMean])
+@pytest.mark.parametrize("operation", [np.multiply, np.divide])
+def test_mean_view_scale_by_own_value(storage, operation):
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
+    h.fill([0, 0, 1, 1], sample=[2.0, 4.0, 8.0, 12.0])
+    view = h.view()
+    expected = operation(view, view.value.copy())
+    operation(view, view.value, out=view)
+    for field in view.dtype.names:
+        np.testing.assert_array_equal(view[field], expected[field])
+
+
+def test_weighted_mean_view_scale_by_output_weights():
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=bh.storage.WeightedMean())
+    h.fill([0, 0, 1, 1], sample=[2.0, 4.0, 8.0, 12.0], weight=[1, 2, 3, 4])
+    view = h.view()
+    out = view[::-1].copy()
+    expected = out.sum_of_weights.copy() * view
+    np.multiply(out.sum_of_weights, view, out=out)
+    for field in view.dtype.names:
+        np.testing.assert_array_equal(out[field], expected[field])
+
+
 def test_weighted_mean_view_scalar_scale(weighted_mean_pair):
     h1, _ = weighted_mean_pair
     v = h1.view()

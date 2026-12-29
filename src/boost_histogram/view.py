@@ -403,6 +403,11 @@ class _MeanArithmetic:
         else:
             view, scalar = raw2, raw1
 
+        # The scale can be a field of the output, e.g. v /= v.value.
+        # Keep the original factor for both the mean and the squared deltas.
+        if np.may_share_memory(scalar, out):
+            scalar = scalar.copy()
+
         out[weight] = view[weight]
         out["value"] = ufunc(view["value"], scalar)
         # The mean scales by ``s``; its variance (hence ``deltas``) scales by
