@@ -104,6 +104,12 @@ the latest version of the Pickle protocol you feel comfortable using; you
 cannot use version 0, the version that used to be default on Python 2. The most
 recent versions provide performance benefits.
 
+With ``protocol=5``, histograms with fixed axes and ``Double`` or ``Int64``
+storage can write their bins directly without a temporary copy. If you
+use ``buffer_callback`` to send buffers out of band, the bin buffer shares
+memory with the histogram. Finish using the buffer before modifying the
+histogram. Loading the pickle creates independent storage.
+
 You can nest this in other Python structures, like dictionaries, and save those instead.
 
 UHI dictionary serialization

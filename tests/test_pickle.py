@@ -293,6 +293,54 @@ def test_cloudpickle():
     assert h is not h2
 
 
+@pytest.mark.parametrize("storage", [bh.storage.Double, bh.storage.Int64])
+def test_pickle_fixed_buffer(storage):
+    h = bh.Histogram(
+        bh.axis.Variable([0, 1, 3], metadata="x"),
+        bh.axis.Integer(0, 2),
+        storage=storage(),
+    )
+    bins = h.view(flow=True)
+    bins[...] = np.arange(bins.size).reshape(bins.shape)
+    expected = bins.copy()
+
+    buffers = []
+    payload = dumps(h, protocol=5, buffer_callback=buffers.append)
+    # Only the flat storage may borrow memory, not the axis edges.
+    assert sum(np.shares_memory(b.raw(), bins) for b in buffers) == 1
+    del bins, h
+
+    # An out-of-band buffer must keep the C++ storage alive. Loading still
+    # gives an independent histogram, including all flow bins.
+    restored = loads(payload, buffers=buffers)
+    np.testing.assert_array_equal(restored.view(flow=True), expected)
+    assert restored.axes[0].metadata == "x"
+    np.testing.assert_array_equal(restored.axes[0].edges, [0, 1, 3])
+    assert all(not np.shares_memory(b.raw(), restored.view(flow=True)) for b in buffers)
+
+
+def test_pickle_growth_buffer_snapshot():
+    h = bh.Histogram(bh.axis.Integer(0, 2), bh.axis.StrCategory(["x"], growth=True))
+    h.fill(0, "x")
+    buffers = []
+    payload = dumps(h, protocol=5, buffer_callback=buffers.append)
+    assert all(not np.shares_memory(b.raw(), h.view(flow=True)) for b in buffers)
+    h.fill(1, "y")
+    restored = loads(payload, buffers=buffers)
+    assert restored.shape == (2, 1)
+    assert restored[0, 0] == 1
+
+
+def test_pickle_legacy_buffer_snapshot():
+    h = bh.Histogram(bh.axis.Integer(0, 2))
+    h.fill(1)
+    state = h._hist.__getstate__()
+    legacy = h._hist.__reduce_ex__(4)[2]
+    h.reset()
+    for snapshot in (state, legacy):
+        np.testing.assert_array_equal(snapshot[-1], [0, 0, 1, 0])
+
+
 # Regression tests for gh-1143: a corrupted pickle state must raise instead
 # of writing/reading out of bounds.
 def _corrupt_state(h, corrupt):

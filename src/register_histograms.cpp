@@ -7,9 +7,43 @@
 
 #include <bh_python/axis.hpp>
 #include <bh_python/histogram.hpp>
+#include <bh_python/make_pickle.hpp>
 #include <bh_python/register_histogram.hpp>
 #include <bh_python/storage.hpp>
 #include <boost/histogram/storage_adaptor.hpp>
+#include <boost/histogram/unsafe_access.hpp>
+
+#include <algorithm>
+
+namespace {
+// Protocol 5 lets NumPy expose a contiguous array as a PickleBuffer. Keep
+// the existing pickle layout, but avoid copying the bins into that array.
+template <class S>
+py::object reduce_dense(py::object self, int protocol) {
+    using H          = bh::histogram<vector_axis_variant, S>;
+    auto& h          = self.cast<H&>();
+    const auto& axes = bh::unsafe_access::axes(h);
+    // A growing fill can invalidate the buffer even while self is alive.
+    if(protocol < 5
+       || std::any_of(
+           axes.begin(),
+           axes.end(),
+           [](const auto& ax) { return ax.options() & bh::axis::option::growth; })) {
+        return py::module_::import("builtins")
+            .attr("object")
+            .attr("__reduce_ex__")(self, protocol);
+    }
+
+    py::list state;
+    tuple_oarchive oa{state, bh::unsafe_access::storage(h).data(), self};
+    oa << h;
+    return py::make_tuple(py::module_::import("copyreg").attr("__newobj__"),
+                          py::make_tuple(py::type::of(self)),
+                          py::tuple(state),
+                          py::none(),
+                          py::none());
+}
+} // namespace
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void register_histograms(py::module& hist) {
@@ -18,7 +52,8 @@ void register_histograms(py::module& hist) {
     register_histogram<storage::int64>(
         hist,
         "any_int64",
-        "N-dimensional histogram for unlimited size data with any axis types.");
+        "N-dimensional histogram for unlimited size data with any axis types.")
+        .def("__reduce_ex__", &reduce_dense<storage::int64>);
 
     register_histogram<storage::unlimited>(
         hist,
@@ -29,7 +64,8 @@ void register_histograms(py::module& hist) {
         hist,
         "any_double",
         "N-dimensional histogram for real-valued data with weights with any axis "
-        "types.");
+        "types.")
+        .def("__reduce_ex__", &reduce_dense<storage::double_>);
 
     register_histogram<storage::atomic_int64>(
         hist,
