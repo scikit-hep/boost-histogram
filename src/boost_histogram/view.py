@@ -102,21 +102,21 @@ class View(np.ndarray[Any, Any]):
                 out_array[...] = reduced
                 return out_array.view(self.__class__)
 
-        masked_arithmetic = (
-            method == "__call__"
-            and (
-                (
-                    isinstance(self, (MeanView, WeightedMeanView))
-                    and ufunc in {np.add, np.multiply, np.divide}
-                )
-                or (
-                    isinstance(self, WeightedSumView)
-                    and ufunc
-                    in {np.add, np.subtract, np.multiply, np.divide, np.floor_divide}
-                )
-            )
-            and "where" in kwargs
-        )
+        match self, method, ufunc:
+            case (
+                MeanView() | WeightedMeanView(),
+                "__call__",
+                np.add | np.multiply | np.divide,
+            ):
+                masked_arithmetic = "where" in kwargs
+            case (
+                WeightedSumView(),
+                "__call__",
+                np.add | np.subtract | np.multiply | np.divide | np.floor_divide,
+            ):
+                masked_arithmetic = "where" in kwargs
+            case _:
+                masked_arithmetic = False
         result: np.typing.NDArray[Any]
         if "out" in kwargs:
             (result,) = kwargs.pop("out")
