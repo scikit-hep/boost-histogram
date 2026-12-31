@@ -689,3 +689,18 @@ def test_weighted_mean_view_undefined_variance():
     expected = np.array([h[bh.tag.at(i)].variance for i in range(-1, 4)])
     assert np.isnan(v.variance).tolist() == np.isnan(expected).tolist()
     assert v.variance[3] == approx(expected[3])
+
+
+@pytest.mark.parametrize("operation", [np.add, np.subtract, np.multiply, np.divide])
+def test_weighted_binary_mask(v, operation):
+    # Squaring the unused scale would overflow even though its bin is masked.
+    mask = np.array([False, True, True, True])
+    out = v.copy()
+    out.value[0] = 7
+    out.variance[0] = 49
+    expected = operation(v, 2.0)
+    with np.errstate(over="raise"):
+        operation(v, [1e200, 2, 2, 2], where=mask, out=out)
+    assert out.value[0] == 7
+    assert out.variance[0] == 49
+    np.testing.assert_array_equal(out[mask], expected[mask])
