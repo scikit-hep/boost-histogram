@@ -19,7 +19,7 @@ namespace {
 // Protocol 5 lets NumPy expose a contiguous array as a PickleBuffer. Keep
 // the existing pickle layout, but avoid copying the bins into that array.
 template <class S>
-py::object reduce_dense(py::object self, int protocol) {
+py::object reduce_dense(const py::object& self, int protocol) {
     using H          = bh::histogram<vector_axis_variant, S>;
     auto& h          = self.cast<H&>();
     const auto& axes = bh::unsafe_access::axes(h);
