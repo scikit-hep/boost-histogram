@@ -126,8 +126,12 @@ class tuple_oarchive {
     using is_saving  = std::true_type;
     using is_loading = std::false_type;
 
-    explicit tuple_oarchive(py::list& lst)
-        : lst_(lst) {}
+    explicit tuple_oarchive(py::list& lst,
+                            const void* storage = nullptr,
+                            py::handle owner    = {})
+        : lst_(lst)
+        , storage_(storage)
+        , owner_(owner) {}
 
     template <class T>
     tuple_oarchive& operator&(boost::nvp<T> t) {
@@ -202,8 +206,10 @@ class tuple_oarchive {
     template <class T>
     std::enable_if_t<static_cast<bool>(std::is_arithmetic<T>::value), tuple_oarchive&>
     operator<<(const std::vector<T>& v) {
-        // fast version for vector of arithmetic types
-        py::array_t<T> const a(static_cast<py::ssize_t>(v.size()), v.data());
+        // Only the fixed storage buffer can borrow the histogram's lifetime.
+        // Other vectors (e.g. variable axis edges) still need a snapshot.
+        const auto base = v.data() == storage_ ? owner_ : py::handle{};
+        py::array_t<T> const a(static_cast<py::ssize_t>(v.size()), v.data(), base);
         this->operator<<(static_cast<const py::object&>(a));
         return *this;
     }
@@ -238,6 +244,8 @@ class tuple_oarchive {
 
   private:
     py::list& lst_;
+    const void* storage_;
+    py::handle owner_;
 };
 
 class tuple_iarchive {
