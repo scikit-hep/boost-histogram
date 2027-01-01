@@ -99,11 +99,11 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: ${{ matrix.uv-version }}
 
-      - uses: pypa/cibuildwheel@v4.3
+      - uses: pypa/cibuildwheel@v4.4
         env:
           CIBW_BUILD: ${{ matrix.build }}
           CIBW_ARCHS: ${{ matrix.arch }}
@@ -127,7 +127,7 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - uses: pypa/cibuildwheel@v4.3
+      - uses: pypa/cibuildwheel@v4.4
         env:
           CIBW_PLATFORM: pyodide
 
@@ -155,7 +155,7 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - uses: pypa/cibuildwheel@v4.3
+      - uses: pypa/cibuildwheel@v4.4
         env:
           CIBW_PLATFORM: ios
 
@@ -178,7 +178,7 @@ jobs:
           fetch-depth: 0
           submodules: true
 
-      - uses: pypa/cibuildwheel@v4.3
+      - uses: pypa/cibuildwheel@v4.4
         env:
           CIBW_PLATFORM: android
 
@@ -248,7 +248,7 @@ jobs:
         run: ls -lh dist
 
       - name: Upload wheel to Anaconda Cloud as nightly
-        uses: scientific-python/upload-nightly-action@5a74a2a4ec19d7ab8b5317c1cdd356c150d92cd0 # 0.6.6
+        uses: scientific-python/upload-nightly-action@a0bc8cf0654626ea4002ba4f2cbed0667c650c29 # 0.7.0
         with:
           artifacts_path: dist
           anaconda_nightly_upload_token: ${{ secrets.ANACONDA_ORG_UPLOAD_TOKEN }}
