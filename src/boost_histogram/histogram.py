@@ -1211,16 +1211,20 @@ class Histogram(typing.Generic[S]):
         weight_ars = _fill_cast(weight, inner=True)
         sample_ars = _fill_cast(sample)
 
-        # NumPy gives a sequence of ints outside its integer range a float or
-        # object dtype, which would be filled as (inexact) doubles.
+        # NumPy can promote mixed signed and unsigned integers to float even
+        # when all values fit in int64. Convert from the original sequence
+        # before filling any bins, so overflow also fails before a thread split.
         if (
             isinstance(weight, (list, tuple))
             and weight
             and self._hist._storage_type in _int_storages
             and np.asarray(weight_ars).dtype.kind in "fO"
-            and all(isinstance(w, int) for w in weight)
+            and all(isinstance(w, (int, np.integer, np.bool_)) for w in weight)
         ):
-            raise OverflowError("integer weight does not fit in int64")
+            try:
+                weight_ars = np.asarray(weight, dtype=np.int64)
+            except OverflowError as exc:
+                raise OverflowError("integer weight does not fit in int64") from exc
 
         # Broadcast scalar positional args to match sample length when sample is an array.
         # This allows e.g. h.fill(0, sample=[1, 2, 3]) to work for Mean/WeightedMean storage.
