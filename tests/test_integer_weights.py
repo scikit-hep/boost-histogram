@@ -183,6 +183,27 @@ def test_integer_weight_overflow(storage, weight):
     assert h[0] == 0
 
 
+@pytest.mark.parametrize("storage", [*STORAGES, bh.storage.Int64Sparse])
+@pytest.mark.parametrize("threads", [None, 2])
+def test_mixed_integer_sequence_weights(storage, threads):
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
+    h.fill([0, 1], weight=(np.uint64(MAXIMUM), np.int64(-1)), threads=threads)
+    assert h[0] == MAXIMUM
+    assert h[1] == -1
+
+
+@pytest.mark.parametrize("storage", [*STORAGES, bh.storage.Int64Sparse])
+@pytest.mark.parametrize("threads", [None, 2])
+@pytest.mark.parametrize(
+    "weight", [[-1, np.uint64(MAXIMUM + 1)], [np.int64(1), 1 << 64]]
+)
+def test_mixed_integer_overflow_before_fill(storage, threads, weight):
+    h = bh.Histogram(bh.axis.Integer(0, 2), storage=storage())
+    with pytest.raises(OverflowError, match="integer weight does not fit in int64"):
+        h.fill([0, 1], weight=weight, threads=threads)
+    assert h[0] == h[1] == 0
+
+
 # NumPy gives these sequences an object or a float dtype
 @pytest.mark.parametrize("storage", [*STORAGES, bh.storage.Int64Sparse])
 @pytest.mark.parametrize(
