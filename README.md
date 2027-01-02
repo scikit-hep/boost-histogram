@@ -85,7 +85,7 @@ histograms can be plotted via any compatible library, such as [mplhep][].
     - `transform=bh.axis.transform.Log`: Log spacing
     - `transform=bh.axis.transform.Sqrt`: Square root spacing
     - `transform=bh.axis.transform.Pow(v)`: Power spacing
-    - See also the flexible [Function transform](https://boost-histogram.readthedocs.io/en/latest/usage/transforms.html)
+    - See also the flexible [Function transform](https://boost-histogram.readthedocs.io/en/latest/user-guide/transforms.html)
   - `bh.axis.Integer(start, stop, *, underflow=True, overflow=True, growth=False, circular=False)`: Special high-speed version of `regular` for evenly spaced bins of width 1
   - `bh.axis.Variable([start, edge1, edge2, ..., stop], *, underflow=True, overflow=True, circular=False)`: Uneven bin spacing
   - `bh.axis.IntCategory([...], *, growth=False)`: Integer categories
@@ -162,7 +162,7 @@ histograms can be plotted via any compatible library, such as [mplhep][].
     - `sum`: Remove axes via projection; if limits are given, use those
     - `bh.rebin(n)`: Rebin an axis
 - NumPy compatibility
-  - `bh.numpy` provides faster [drop in replacements](https://boost-histogram.readthedocs.io/en/latest/usage/numpy.html) for NumPy histogram functions
+  - `bh.numpy` provides faster [drop in replacements](https://boost-histogram.readthedocs.io/en/latest/user-guide/numpy.html) for NumPy histogram functions
   - Histograms follow the buffer interface, and provide `.view()`
   - Histograms can be converted to NumPy style output tuple with `.to_numpy()`
 - Details
@@ -292,7 +292,7 @@ This project follows the [all-contributors](https://github.com/all-contributors/
 
 ## Talks and other documentation/tutorial sources
 
-The [official documentation is here](https://boost-histogram.readthedocs.io/en/latest/index.html), and includes a [quickstart](https://boost-histogram.readthedocs.io/en/latest/usage/quickstart.html).
+The [official documentation is here](https://boost-histogram.readthedocs.io/en/latest/index.html), and includes a [quickstart](https://boost-histogram.readthedocs.io/en/latest/user-guide/quickstart.html).
 
 - [2019-4-15 IRIS-HEP Topical meeting](https://indico.cern.ch/event/803122/)
 - [2019-10-17 PyHEP Histogram session](https://indico.cern.ch/event/833895/contributions/3577833/) - [repo with talks and workbook](https://github.com/henryiii/pres-bhandhist)
